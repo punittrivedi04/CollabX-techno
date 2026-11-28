@@ -23,7 +23,7 @@ module.exports = {
     {
       name: "collabx-web",
       script: "../client/node_modules/vite/bin/vite.js",
-      args: "--host 127.0.0.1 --port 18411",
+      args: "--host 172.16.10.115 --port 18411",
       cwd: "../client",
       instances: 1,
       exec_mode: "fork",
