@@ -14,6 +14,7 @@ import {
 
 import api from "../services/api";
 import { reconnectSocket } from "../services/socket";
+import { formatIST } from "../utils/formatTime";
 
 const getError = (error) =>
   error.response?.data?.message || error.message || "Something went wrong.";
@@ -439,7 +440,7 @@ export default function Notifications() {
                   </p>
                   <p className="mt-2 flex items-center gap-1.5 text-xs text-[#5C6B66] dark:text-[#94A89D]">
                     <Clock size={13} />
-                    {new Date(invitation.createdAt || invitation.created_at).toLocaleString()}
+                    {formatIST(invitation.createdAt || invitation.created_at)}
                   </p>
                 </div>
 
@@ -510,7 +511,7 @@ export default function Notifications() {
                       {notification.message}
                     </p>
                     <p className="mt-1 text-xs text-[#5C6B66] dark:text-[#94A89D]">
-                      {new Date(notification.createdAt || notification.created_at).toLocaleString()}
+                      {formatIST(notification.createdAt || notification.created_at)}
                     </p>
 
                     {!isRead && (

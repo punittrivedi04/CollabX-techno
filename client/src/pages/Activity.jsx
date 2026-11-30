@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import api from "../services/api";
+import { formatIST, formatRelativeIST, parseTimestamp } from "../utils/formatTime";
 import {
   Activity as ActivityIcon,
   FolderKanban,
@@ -102,35 +103,21 @@ const getToken = () => {
 };
 
 const formatDate = (date) => {
-  if (!date) return "Date unavailable";
-  const parsed = new Date(date);
-  if (Number.isNaN(parsed.getTime())) return "Date unavailable";
-
-  return parsed.toLocaleString("en-IN", {
+  const formatted = formatIST(date, {
     day: "numeric",
     month: "short",
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   });
+  return formatted === "—" ? "Date unavailable" : formatted;
 };
 
 const timeAgo = (date) => {
   if (!date) return "";
-  const timestamp = new Date(date).getTime();
-  if (Number.isNaN(timestamp)) return "";
-
-  const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
-
-  if (seconds < 60) return "Just now";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  if (seconds < 604800) return `${Math.floor(seconds / 86400)}d ago`;
-
-  return new Date(date).toLocaleDateString("en-IN", {
-    day: "numeric",
-    month: "short",
-  });
+  const parsed = parseTimestamp(date);
+  if (!parsed) return "";
+  return formatRelativeIST(parsed);
 };
 
 const getProjectId = (project) =>
@@ -211,8 +198,8 @@ export default function Activity() {
         new Map(combinedActivities.map((item) => [item.id || item._id, item])).values(),
       ).sort(
         (a, b) =>
-          new Date(b.createdAt || b.created_at).getTime() -
-          new Date(a.createdAt || a.created_at).getTime(),
+          (parseTimestamp(b.createdAt || b.created_at)?.getTime() || 0) -
+          (parseTimestamp(a.createdAt || a.created_at)?.getTime() || 0),
       );
 
       setActivities(uniqueActivities);

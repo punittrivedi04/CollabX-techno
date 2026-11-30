@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 import pool from "../config/db.js";
 import { safeUser, parsePositiveInt, pickAllowedFields } from "../utils/formatters.js";
 import { sendOtpEmail, sendWelcomeEmail } from "../utils/sendEmail.js";
+import { logAuthAudit } from "../utils/activityLogger.js";
 import {
     MicroCache,
     invalidateUserCache,
@@ -111,6 +112,7 @@ export const loginUser = async (req, res, next) => {
         if (rows.length === 0) {
             // Constant-time compare against dummy hash to prevent user enumeration via timing
             await bcrypt.compare(password, "$2a$12$e8Yk26V1Pfx5XJ8l2s7.OeO3iVd6L0yGv4l6hN1K2rO9tW6Y5Z2e.");
+            void logAuthAudit({ req, email: cleanEmail, action: "LOGIN_FAILED", reason: "USER_NOT_FOUND" });
             return res.status(401).json({
                 success: false,
                 code: "INVALID_CREDENTIALS",
@@ -126,12 +128,14 @@ export const loginUser = async (req, res, next) => {
             const nextCount = (attemptRecord?.count || 0) + 1;
             loginAttemptsCache.set(cleanEmail, { count: nextCount }, LOGIN_LOCKOUT_MS);
             if (nextCount >= MAX_FAILED_LOGINS) {
+                void logAuthAudit({ req, userId: user.id, email: cleanEmail, role: user.role, action: "LOGIN_FAILED", reason: "ACCOUNT_LOCKED" });
                 return res.status(429).json({
                     success: false,
                     code: "ACCOUNT_LOCKED",
                     message: "Too many failed login attempts for this account. Please try again in 15 minutes or reset your password.",
                 });
             }
+            void logAuthAudit({ req, userId: user.id, email: cleanEmail, role: user.role, action: "LOGIN_FAILED", reason: "INVALID_PASSWORD" });
             return res.status(401).json({
                 success: false,
                 code: "INVALID_CREDENTIALS",
@@ -203,6 +207,14 @@ export const loginUser = async (req, res, next) => {
         );
 
         setRefreshTokenCookie(res, refreshToken);
+
+        void logAuthAudit({
+            req,
+            userId: user.id,
+            email: cleanEmail,
+            role: user.role,
+            action: "LOGIN_SUCCESS",
+        });
 
         // Notify Admin(s) that this @technonjr.org user logged in (avoiding duplicate spam: max 1 per 6 hours per user)
         if (isTechnoNjr && !recentLoginNotifsCache.get(cleanEmail)) {
@@ -700,6 +712,14 @@ export const verifyOtp = async (req, res, next) => {
 
             setRefreshTokenCookie(res, refreshToken);
 
+        void logAuthAudit({
+            req,
+            userId: user.id,
+            email: cleanEmail,
+            role: user.role,
+            action: "LOGIN_SUCCESS",
+        });
+
             return res.status(200).json({
                 success: true,
                 message: "Account verified successfully! Welcome to CollabX.",
@@ -1195,6 +1215,13 @@ export const logoutUser = async (req, res, next) => {
             if (io) {
                 io.in(`user:${userId}`).disconnectSockets(true);
             }
+            void logAuthAudit({
+                req,
+                userId,
+                email: req.user?.email || null,
+                role: req.user?.role || null,
+                action: "LOGOUT",
+            });
         }
 
         res.clearCookie("refreshToken", {

@@ -25,6 +25,7 @@ import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { getSocket } from "../services/socket";
 import SearchableSelect from "../components/portal/SearchableSelect";
+import { formatISTDate, parseTimestamp } from "../utils/formatTime";
 
 const getError = (error) =>
   error.response?.data?.message || error.message || "Something went wrong.";
@@ -391,7 +392,7 @@ export default function Team() {
     const isExp =
       invitation.isExpired ||
       invitation.status === "Expired" ||
-      (invitation.expiresAt && new Date(invitation.expiresAt) <= new Date());
+      (invitation.expiresAt && (parseTimestamp(invitation.expiresAt)?.getTime() ?? Infinity) <= Date.now());
     const confirmMsg = isExp
       ? "Remove this expired invitation record?"
       : "Cancel this invitation? The existing link will stop working.";
@@ -564,9 +565,9 @@ export default function Team() {
     if (!expiresAt) {
       return { isExpired: isExplicitExpired, label: isExplicitExpired ? "Expired" : "" };
     }
-    const expDate = new Date(expiresAt);
+    const expDate = parseTimestamp(expiresAt);
     const now = new Date();
-    const diffMs = expDate.getTime() - now.getTime();
+    const diffMs = expDate ? expDate.getTime() - now.getTime() : 0;
     if (diffMs <= 0 || isExplicitExpired) {
       return { isExpired: true, label: "Expired" };
     }
@@ -970,7 +971,7 @@ export default function Team() {
                   </span>
                   <span className="font-semibold text-[#5C6B66] dark:text-[#94A89D]">
                     {(team?.reviewedAt || team?.project?.reviewedAt)
-                      ? `Reviewed on ${new Date(team.reviewedAt || team.project.reviewedAt).toLocaleDateString()}`
+                      ? `Reviewed on ${formatISTDate(team.reviewedAt || team.project.reviewedAt)}`
                       : "Verified Assessment"}
                   </span>
                 </div>

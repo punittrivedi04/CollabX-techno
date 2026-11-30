@@ -8,7 +8,7 @@ import {
     isPresentHttpUrl,
 } from "../utils/formatters.js";
 import { readCache, invalidateAllCaches } from "../utils/microCache.js";
-import logActivity from "../utils/activityLogger.js";
+import logActivity, { NON_AUTH_ACTIVITY_PREDICATE } from "../utils/activityLogger.js";
 import { sendAnnouncementEmail } from "../utils/sendEmail.js";
 
 const VALID_TASK_STATUSES = ["Todo", "In Progress", "In Review", "Completed"];
@@ -232,7 +232,8 @@ export const getMentorOverview = async (req, res, next) => {
                          FROM activities a
                          LEFT JOIN users u ON u.id = a.user_id
                          LEFT JOIN projects p ON p.id = a.project_id
-                         WHERE a.project_id = ANY($1) OR a.user_id = $2
+                         WHERE (a.project_id = ANY($1) OR a.user_id = $2)
+                           AND ${NON_AUTH_ACTIVITY_PREDICATE("a")}
                          ORDER BY a.created_at DESC
                          LIMIT 20;`,
                         [projectIds, mentorId]
@@ -262,6 +263,7 @@ export const getMentorOverview = async (req, res, next) => {
                      LEFT JOIN users u ON u.id = a.user_id
                      LEFT JOIN projects p ON p.id = a.project_id
                      WHERE a.user_id = $1
+                       AND ${NON_AUTH_ACTIVITY_PREDICATE("a")}
                      ORDER BY a.created_at DESC
                      LIMIT 20;`,
                     [mentorId]
@@ -669,8 +671,10 @@ export const getMentorStudentById = async (req, res, next) => {
                  FROM activities a
                  LEFT JOIN users u ON u.id = a.user_id
                  LEFT JOIN projects p ON p.id = a.project_id
-                 WHERE ($2::int[] IS NOT NULL AND a.project_id = ANY($2))
-                    OR (a.user_id = $1 AND a.project_id IS NULL)
+                 WHERE (
+                     ($2::int[] IS NOT NULL AND a.project_id = ANY($2))
+                     OR (a.user_id = $1 AND a.project_id IS NULL)
+                 ) AND ${NON_AUTH_ACTIVITY_PREDICATE("a")}
                  ORDER BY a.created_at DESC
                  LIMIT 25;`,
                 [studentId, projectIds.length > 0 ? projectIds : null]
@@ -920,6 +924,7 @@ export const getMentorTeamById = async (req, res, next) => {
                      LEFT JOIN users u ON u.id = a.user_id
                      LEFT JOIN projects p ON p.id = a.project_id
                      WHERE a.project_id = $1
+                       AND ${NON_AUTH_ACTIVITY_PREDICATE("a")}
                      ORDER BY a.created_at DESC
                      LIMIT 30;`,
                     [projectId]

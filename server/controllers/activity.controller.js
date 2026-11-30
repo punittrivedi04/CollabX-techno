@@ -1,6 +1,8 @@
 import pool from "../config/db.js";
 import { parsePositiveInt } from "../utils/formatters.js";
 import { isDirector } from "../middleware/directorGuard.js";
+import { getEffectiveRole } from "../middleware/auth.middleware.js";
+import { NON_AUTH_ACTIVITY_PREDICATE } from "../utils/activityLogger.js";
 
 // GET PROJECT ACTIVITIES
 export const getProjectActivities = async (req, res) => {
@@ -54,7 +56,7 @@ export const getProjectActivities = async (req, res) => {
         const offset = (page - 1) * limit;
 
         const countRes = await pool.query(
-            "SELECT COUNT(*) AS total FROM activities WHERE project_id = $1",
+            `SELECT COUNT(*) AS total FROM activities WHERE project_id = $1 AND ${NON_AUTH_ACTIVITY_PREDICATE("")}`,
             [projectId]
         );
         const total = Number(countRes.rows[0]?.total || 0);
@@ -64,6 +66,7 @@ export const getProjectActivities = async (req, res) => {
             FROM activities a
             JOIN users u ON a.user_id = u.id
             WHERE a.project_id = $1
+              AND ${NON_AUTH_ACTIVITY_PREDICATE("a")}
             ORDER BY a.created_at DESC
             LIMIT $2 OFFSET $3;
         `, [projectId, limit, offset]);
@@ -105,6 +108,94 @@ export const getProjectActivities = async (req, res) => {
         return res.status(500).json({
             success: false,
             message: "Unable to fetch project activities",
+        });
+    }
+};
+
+// GET AUTH AUDIT LOGS (Strictly Admin only - reads existing activities table)
+export const getAuthAuditLogs = async (req, res) => {
+    try {
+        if (getEffectiveRole(req.user) !== "admin") {
+            return res.status(403).json({
+                success: false,
+                message: "Access denied. Only administrators can view authentication audit logs.",
+            });
+        }
+        const page = Math.min(1000, Math.max(1, parseInt(req.query.page, 10) || 1));
+        const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 30));
+        const offset = (page - 1) * limit;
+        const actionFilter = typeof req.query.action === "string" ? req.query.action.trim().toUpperCase() : "";
+
+        const validActions = ["LOGIN_SUCCESS", "LOGIN_FAILED", "LOGOUT"];
+        const params = [];
+        let whereClause = "(a.entity_type = 'Auth' OR a.action IN ('LOGIN_SUCCESS', 'LOGIN_FAILED', 'LOGOUT'))";
+
+        if (validActions.includes(actionFilter)) {
+            params.push(actionFilter);
+            whereClause = `a.action = $${params.length}`;
+        }
+
+        const countRes = await pool.query(
+            `SELECT COUNT(*) AS total FROM activities a WHERE ${whereClause};`,
+            params
+        );
+        const total = Number(countRes.rows[0]?.total || 0);
+
+        const dataParams = [...params, limit, offset];
+        const { rows } = await pool.query(
+            `
+            SELECT a.*, u.name AS user_name, u.email AS user_email, u.role AS user_role
+            FROM activities a
+            LEFT JOIN users u ON u.id = a.user_id
+            WHERE ${whereClause}
+            ORDER BY a.created_at DESC
+            LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length};
+            `,
+            dataParams
+        );
+
+        const logs = rows.map((a) => ({
+            id: a.id,
+            _id: a.id,
+            action: a.action,
+            description: a.description,
+            entityType: a.entity_type || "Auth",
+            user: a.user_id
+                ? {
+                      id: a.user_id,
+                      _id: a.user_id,
+                      name: a.user_name || "User",
+                      email: a.user_email || a.metadata?.email || "",
+                      role: a.user_role || a.metadata?.role || "student",
+                  }
+                : null,
+            email: a.metadata?.email || a.user_email || null,
+            ip: a.metadata?.ip || null,
+            userAgent: a.metadata?.userAgent || null,
+            reason: a.metadata?.reason || null,
+            timestampIST: a.metadata?.timestampIST || null,
+            metadata: a.metadata || {},
+            createdAt: a.created_at,
+        }));
+
+        return res.status(200).json({
+            success: true,
+            logs,
+            data: logs,
+            pagination: {
+                total,
+                page,
+                limit,
+                totalPages: Math.ceil(total / limit),
+                hasNextPage: page * limit < total,
+                hasPreviousPage: page > 1,
+            },
+        });
+    } catch (error) {
+        console.error("Get Auth Audit Logs Error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to fetch authentication audit logs",
         });
     }
 };

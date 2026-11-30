@@ -1,3 +1,12 @@
+import {
+  formatIST,
+  formatISTDate,
+  formatISTDateTime,
+  formatRelativeIST,
+} from "./formatTime";
+
+export { formatIST };
+
 export function getErrorMessage(error, fallback = "Something went wrong. Please try again.") {
   return (
     error?.response?.data?.message ||
@@ -16,56 +25,15 @@ export function getInitials(name = "User") {
 }
 
 export function formatDate(value) {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString(undefined, {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  return formatISTDate(value);
 }
 
 export function formatDateTime(value) {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString(undefined, {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatISTDateTime(value);
 }
 
 export function formatRelativeTime(value) {
-  if (!value) return "Just now";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "Just now";
-  const diffMs = Date.now() - d.getTime();
-  const seconds = Math.floor(Math.max(0, diffMs) / 1000);
-
-  if (seconds < 45) return "Just now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes === 1) return "1 min ago";
-  if (minutes < 60) return `${minutes} mins ago`;
-
-  const hours = Math.floor(minutes / 60);
-  if (hours === 1) return "1 hour ago";
-  if (hours < 24) return `${hours} hours ago`;
-
-  const days = Math.floor(hours / 24);
-  if (days === 1) return "1 day ago";
-  if (days < 30) return `${days} days ago`;
-
-  const months = Math.floor(days / 30);
-  if (months === 1) return "1 month ago";
-  if (months < 12) return `${months} months ago`;
-
-  const years = Math.floor(days / 365);
-  if (years === 1) return "1 year ago";
-  return `${years} years ago`;
+  return formatRelativeIST(value);
 }
 
 export function timeAgo(value) {

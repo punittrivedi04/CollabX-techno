@@ -23,6 +23,7 @@ import {
 
 import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
+import { formatISTDate } from "../utils/formatTime";
 import { getEffectiveRole } from "../utils/roles";
 
 function getInitials(name = "User") {
@@ -36,17 +37,8 @@ function getInitials(name = "User") {
 
 function formatDate(dateString) {
   if (!dateString) return "Active Member";
-  try {
-    const d = new Date(dateString);
-    if (isNaN(d.getTime())) return "Active Member";
-    return d.toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
-  } catch {
-    return "Active Member";
-  }
+  const formatted = formatISTDate(dateString);
+  return formatted === "—" ? "Active Member" : formatted;
 }
 
 export default function Profile() {

@@ -18,20 +18,14 @@ import api from "../services/api";
 import { getSocket } from "../services/socket";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
+import { formatISTTime, parseTimestamp } from "../utils/formatTime";
 
 const getId = (value) => String(value?._id || value?.id || value || "");
 
 const getError = (error) =>
   error.response?.data?.message || error.message || "Something went wrong.";
 
-const formatTime = (ts) => {
-  const parsed = ts ? new Date(ts) : new Date();
-  const safeDate = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-  return safeDate.toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-};
+const formatTime = (ts) => formatISTTime(ts || new Date());
 
 const normalizeMessage = (payload, fallback = {}) => {
   const raw =
@@ -81,7 +75,7 @@ const normalizeMessage = (payload, fallback = {}) => {
     rawSender?.role || raw.sender_role || fallback.senderRole || "";
 
   const rawTimestamp = raw.createdAt || raw.created_at || fallback.createdAt;
-  const parsedDate = rawTimestamp ? new Date(rawTimestamp) : new Date();
+  const parsedDate = parseTimestamp(rawTimestamp) || new Date();
   const createdAt = Number.isNaN(parsedDate.getTime())
     ? new Date().toISOString()
     : parsedDate.toISOString();
