@@ -10,11 +10,14 @@ import {
 } from "lucide-react";
 
 import api from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
+import { getEffectiveRole } from "../../utils/roles";
+import { getErrorMessage } from "../../utils/portalHelpers";
 import {
-  formatDateTime,
-  getErrorMessage,
-  timeAgo,
-} from "../../utils/portalHelpers";
+  formatLocalDateTime,
+  formatRelativeTimeLocal,
+  parseTimestamp,
+} from "../../utils/formatTime";
 import {
   ConfirmDialog,
   EmptyState,
@@ -29,6 +32,20 @@ import {
 } from "../../components/portal/PortalUI";
 
 const EMPTY_ANN = { title: "", content: "", target_role: "all" };
+const AUTH_AUDIT_ACTIONS = new Set(["LOGIN_SUCCESS", "LOGIN_FAILED", "LOGOUT"]);
+
+const getAuthActionBadgeClass = (action) => {
+  if (action === "LOGIN_SUCCESS") {
+    return "border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-300";
+  }
+  if (action === "LOGIN_FAILED") {
+    return "border-rose-500/30 bg-rose-500/12 text-rose-700 dark:border-rose-400/35 dark:bg-rose-500/15 dark:text-rose-300";
+  }
+  if (action === "LOGOUT") {
+    return "border-amber-500/30 bg-amber-500/12 text-amber-700 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-300";
+  }
+  return "border-black/12 bg-white text-neutral-800 dark:border-white/14 dark:bg-[#08080A] dark:text-neutral-200";
+};
 
 function NeutralPill({ label }) {
   return (
@@ -39,8 +56,13 @@ function NeutralPill({ label }) {
 }
 
 export default function AdminAnnouncements() {
+  const { user } = useAuth();
+  const isAdmin = getEffectiveRole(user) === "admin";
+
   const [announcements, setAnnouncements] = useState([]);
   const [activities, setActivities] = useState([]);
+  const [authLogs, setAuthLogs] = useState([]);
+  const [logScope, setLogScope] = useState("all");
   const [targetFilter, setTargetFilter] = useState("all_filter");
   const [activitySearch, setActivitySearch] = useState("");
 
@@ -59,10 +81,18 @@ export default function AdminAnnouncements() {
     try {
       const params =
         targetFilter !== "all_filter" ? { targetRole: targetFilter } : {};
-      const [annRes, ovRes] = await Promise.all([
+      const requests = [
         api.get("/admin/announcements", { params }),
         api.get("/admin/overview"),
-      ]);
+      ];
+      if (isAdmin) {
+        requests.push(
+          api
+            .get("/activities/auth-logs", { params: { limit: 50 } })
+            .catch(() => ({ data: { logs: [] } })),
+        );
+      }
+      const [annRes, ovRes, authRes] = await Promise.all(requests);
       setAnnouncements(
         Array.isArray(annRes.data?.announcements)
           ? annRes.data.announcements
@@ -72,13 +102,27 @@ export default function AdminAnnouncements() {
         ovRes.data?.recentActivities ||
         ovRes.data?.data?.recentActivities ||
         [];
-      setActivities(Array.isArray(acts) ? acts : []);
+      setActivities(
+        Array.isArray(acts)
+          ? acts.filter(
+              (item) =>
+                item?.entityType !== "Auth" &&
+                !AUTH_AUDIT_ACTIONS.has(item?.action),
+            )
+          : [],
+      );
+      if (isAdmin) {
+        const logs = authRes?.data?.logs || authRes?.data?.data || [];
+        setAuthLogs(Array.isArray(logs) ? logs : []);
+      } else {
+        setAuthLogs([]);
+      }
     } catch (err) {
       setError(getErrorMessage(err, "Unable to load announcements and logs."));
     } finally {
       setLoading(false);
     }
-  }, [targetFilter]);
+  }, [targetFilter, isAdmin]);
 
   useEffect(() => {
     load();
@@ -124,11 +168,30 @@ export default function AdminAnnouncements() {
     }
   };
 
+  const combinedLogs = useMemo(() => {
+    if (!isAdmin || logScope === "institute") return activities;
+    if (logScope === "auth") return authLogs;
+
+    const mergedMap = new Map();
+    for (const item of [...activities, ...authLogs]) {
+      if (item?.id !== undefined && item?.id !== null) {
+        mergedMap.set(String(item.id), item);
+      }
+    }
+    return Array.from(mergedMap.values()).sort(
+      (a, b) =>
+        (parseTimestamp(b.createdAt)?.getTime() || 0) -
+        (parseTimestamp(a.createdAt)?.getTime() || 0),
+    );
+  }, [activities, authLogs, isAdmin, logScope]);
+
   const filteredActivities = useMemo(() => {
     const q = activitySearch.trim().toLowerCase();
-    if (!q) return activities;
-    return activities.filter(
-      (a) =>
+    if (!q) return combinedLogs;
+    return combinedLogs.filter((a) => {
+      const email = a.email || a.user?.email || a.metadata?.email || "";
+      const ip = a.ip || a.metadata?.ip || "";
+      return (
         String(a.description || "")
           .toLowerCase()
           .includes(q) ||
@@ -137,9 +200,12 @@ export default function AdminAnnouncements() {
           .includes(q) ||
         String(a.user?.name || "")
           .toLowerCase()
-          .includes(q),
-    );
-  }, [activities, activitySearch]);
+          .includes(q) ||
+        String(email).toLowerCase().includes(q) ||
+        String(ip).toLowerCase().includes(q)
+      );
+    });
+  }, [combinedLogs, activitySearch]);
 
   return (
     <div className="space-y-6 text-neutral-950 dark:text-white">
@@ -247,7 +313,7 @@ export default function AdminAnnouncements() {
                         </p>
                         <p className="mt-2.5 text-[11px] text-neutral-500 dark:text-neutral-400">
                           By {a.createdBy?.name || "Admin"} ·{" "}
-                          {formatDateTime(a.createdAt)}
+                          {formatLocalDateTime(a.createdAt)}
                         </p>
                       </div>
                       <button
@@ -269,9 +335,39 @@ export default function AdminAnnouncements() {
           {/* Activity Logs Column */}
           <SectionCard
             title="Institute Activity Logs"
-            subtitle="Recent audited actions across CollabX"
+            subtitle={
+              isAdmin
+                ? "Recent institute actions and admin authentication events"
+                : "Recent audited actions across CollabX"
+            }
             className="xl:col-span-2 dark:!border-white/12 dark:!bg-[#08080A]"
           >
+            {isAdmin && (
+              <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                {[
+                  { key: "all", label: "All" },
+                  { key: "institute", label: "Institute Logs" },
+                  { key: "auth", label: `Auth Logs (${authLogs.length})` },
+                ].map((tab) => {
+                  const active = logScope === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setLogScope(tab.key)}
+                      className={`cursor-pointer rounded-full border px-3 py-1 text-[11px] font-bold transition ${
+                        active
+                          ? "border-neutral-950 bg-neutral-950 text-white dark:border-white dark:bg-white dark:text-black"
+                          : "border-black/12 bg-neutral-50 text-neutral-600 hover:border-black/30 hover:text-neutral-950 dark:border-white/12 dark:bg-[#101014] dark:text-neutral-400 dark:hover:border-white/30 dark:hover:text-white"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <div className="relative mb-4">
               <Search
                 size={15}
@@ -281,7 +377,11 @@ export default function AdminAnnouncements() {
               <input
                 value={activitySearch}
                 onChange={(e) => setActivitySearch(e.target.value)}
-                placeholder="Filter activity logs..."
+                placeholder={
+                  isAdmin
+                    ? "Filter logs by name, email, action, or IP..."
+                    : "Filter activity logs..."
+                }
                 className={`${portalInputClass} rounded-xl pl-9 pr-9 dark:!border-white/12 dark:!bg-[#101014] dark:!text-white dark:placeholder:!text-neutral-500`}
               />
               {activitySearch && (
@@ -300,19 +400,51 @@ export default function AdminAnnouncements() {
               <EmptyState icon={Activity} title="No matching activity logs" />
             ) : (
               <div className="max-h-[540px] divide-y divide-black/10 overflow-y-auto pr-1 scrollbar-thin dark:divide-white/10">
-                {filteredActivities.map((act) => (
-                  <div key={act.id} className="py-3 first:pt-0 last:pb-0">
-                    <p className="text-xs font-semibold text-neutral-950 dark:text-white">
-                      {act.description}
-                    </p>
-                    <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-neutral-500 dark:text-neutral-400">
-                      <span className="truncate">
-                        {act.user?.name || "System"} · {act.action}
-                      </span>
-                      <span className="shrink-0">{timeAgo(act.createdAt)}</span>
+                {filteredActivities.map((act) => {
+                  const isAuthLog =
+                    isAdmin &&
+                    (act.entityType === "Auth" ||
+                      AUTH_AUDIT_ACTIONS.has(act.action));
+                  const email = act.email || act.user?.email || act.metadata?.email;
+                  const ip = act.ip || act.metadata?.ip;
+                  const exactLocalTime = formatLocalDateTime(act.createdAt);
+                  const relativeTime = formatRelativeTimeLocal(act.createdAt);
+
+                  return (
+                    <div key={act.id} className="py-3 first:pt-0 last:pb-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-semibold text-neutral-950 dark:text-white">
+                          {act.description}
+                        </p>
+                        {isAuthLog && (
+                          <span
+                            className={`inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${getAuthActionBadgeClass(
+                              act.action,
+                            )}`}
+                          >
+                            {act.action}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] text-neutral-500 dark:text-neutral-400">
+                        <span className="truncate">
+                          {isAuthLog
+                            ? [
+                                act.user?.name || email || "Unknown user",
+                                email && act.user?.name ? email : null,
+                                ip ? `IP: ${ip}` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")
+                            : `${act.user?.name || "System"} · ${act.action}`}
+                        </span>
+                        <span className="shrink-0" title={exactLocalTime}>
+                          {relativeTime} · {exactLocalTime}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </SectionCard>
