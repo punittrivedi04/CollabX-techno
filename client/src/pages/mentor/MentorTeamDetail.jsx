@@ -4,24 +4,34 @@ import {
   Activity,
   AlertCircle,
   ArrowLeft,
+  ArrowRightLeft,
   Award,
   CalendarClock,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
+  Copy,
   Crown,
   ExternalLink,
   FolderKanban,
   Globe,
   Lock,
+  Mail,
   MessageSquare,
   Plus,
   Presentation,
+  RefreshCw,
   RotateCcw,
+  Trash2,
+  UserPlus,
   Users,
 } from "lucide-react";
 
 import api from "../../services/api";
+import MentorChangeLeaderModal from "../../components/portal/MentorChangeLeaderModal";
+import SearchableSelect from "../../components/portal/SearchableSelect";
 import {
   calculateProjectProgress,
   formatDate,
@@ -112,6 +122,161 @@ export default function MentorTeamDetail() {
   // Project-Level Mentor Review state
   const [projectReviewText, setProjectReviewText] = useState("");
   const [submittingReview, setSubmittingReview] = useState(false);
+
+  // Team Leader Reassignment modal
+  const [showChangeLeader, setShowChangeLeader] = useState(false);
+  const [preselectedLeaderId, setPreselectedLeaderId] = useState("");
+
+  // Invite Student modal
+  const [showInviteStudent, setShowInviteStudent] = useState(false);
+  const [inviteStudents, setInviteStudents] = useState([]);
+  const [loadingInviteStudents, setLoadingInviteStudents] = useState(false);
+  const [selectedInviteStudentId, setSelectedInviteStudentId] = useState("");
+  const [inviteRole, setInviteRole] = useState("member");
+  const [invitingStudent, setInvitingStudent] = useState(false);
+  const [inviteModalError, setInviteModalError] = useState("");
+  const [lastCreatedInvite, setLastCreatedInvite] = useState(null);
+  const [copiedInviteKey, setCopiedInviteKey] = useState("");
+  const [inviteActionId, setInviteActionId] = useState(null);
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const openChangeLeader = (studentId = "") => {
+    setPreselectedLeaderId(studentId ? String(studentId) : "");
+    setShowChangeLeader(true);
+  };
+
+  const copyInviteLink = async (url, key = "modal") => {
+    if (!url || String(url).includes("undefined")) {
+      setError("Unable to copy invitation link. Please re-send the invite.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedInviteKey(key);
+      setSuccess("Invitation link copied to clipboard!");
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedInviteKey(""), 2500);
+    } catch {
+      setError(`Unable to access clipboard. Copy manually: ${url}`);
+    }
+  };
+
+  const openInviteStudent = async (preferredRole = null) => {
+    setInviteModalError("");
+    setSelectedInviteStudentId("");
+    setLastCreatedInvite(null);
+    setCopiedInviteKey("");
+    const activeTeamLeader = Boolean(data?.teamLeader);
+    const pendingList = Array.isArray(data?.pendingInvitations)
+      ? data.pendingInvitations
+      : [];
+    const activePendingLeader = pendingList.some((inv) => {
+      const r = String(inv.role || "member").trim().toLowerCase();
+      return !inv.isExpired && inv.status === "Pending" && (r === "leader" || r === "lead");
+    });
+    const canInviteLeader = !activeTeamLeader && !activePendingLeader;
+    setInviteRole(
+      preferredRole === "leader" && canInviteLeader ? "leader" : "member",
+    );
+    setShowInviteStudent(true);
+    setLoadingInviteStudents(true);
+    try {
+      const res = await api.get("/mentor/eligible-students");
+      const list = Array.isArray(res.data?.students) ? res.data.students : [];
+      setInviteStudents(list);
+    } catch (err) {
+      setInviteModalError(
+        getErrorMessage(err, "Unable to load eligible students."),
+      );
+      setInviteStudents([]);
+    } finally {
+      setLoadingInviteStudents(false);
+    }
+  };
+
+  const handleSendStudentInvite = async (e) => {
+    e.preventDefault();
+    if (invitingStudent) return;
+
+    if (!selectedInviteStudentId) {
+      setInviteModalError(
+        "Please select an existing registered student from the dropdown.",
+      );
+      return;
+    }
+
+    setInvitingStudent(true);
+    setInviteModalError("");
+    try {
+      const res = await api.post(`/mentor/teams/${projectId}/invitations`, {
+        studentId: Number(selectedInviteStudentId),
+        role: inviteRole,
+      });
+      const createdInv = res.data?.invitation || {};
+      const msg =
+        res.data?.message ||
+        "Invitation email and portal notification sent (valid for 48 hours).";
+
+      setLastCreatedInvite({
+        recipientName: createdInv.recipient?.name || createdInv.recipientEmail,
+        recipientEmail: createdInv.recipientEmail,
+        invitationUrl: createdInv.invitationUrl || "",
+        message: msg,
+      });
+      setSelectedInviteStudentId("");
+      setSuccess(msg);
+      window.dispatchEvent(new CustomEvent("collabx_team_updated"));
+      await load();
+    } catch (err) {
+      setInviteModalError(
+        getErrorMessage(err, "Unable to send student invitation."),
+      );
+    } finally {
+      setInvitingStudent(false);
+    }
+  };
+
+  const handleResendPendingInvite = async (inv) => {
+    if (!inv?.id || inviteActionId) return;
+    setInviteActionId(inv.id);
+    setError("");
+    try {
+      const res = await api.post(
+        `/team/${projectId}/invitations/${inv.id}/resend`,
+      );
+      setSuccess(
+        res.data?.message || "Invitation renewed and emailed with a fresh 48-hour link.",
+      );
+      window.dispatchEvent(new CustomEvent("collabx_team_updated"));
+      await load();
+    } catch (err) {
+      setError(getErrorMessage(err, "Unable to re-send invitation."));
+    } finally {
+      setInviteActionId(null);
+    }
+  };
+
+  const handleCancelPendingInvite = async (inv) => {
+    if (!inv?.id || inviteActionId) return;
+    setInviteActionId(inv.id);
+    setError("");
+    try {
+      const res = await api.delete(`/team/${projectId}/invitations/${inv.id}`);
+      setSuccess(res.data?.message || "Invitation removed.");
+      window.dispatchEvent(new CustomEvent("collabx_team_updated"));
+      await load();
+    } catch (err) {
+      setError(getErrorMessage(err, "Unable to cancel invitation."));
+    } finally {
+      setInviteActionId(null);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -216,6 +381,7 @@ export default function MentorTeamDetail() {
     team,
     teamLeader,
     members = [],
+    pendingInvitations = [],
     resources = {},
     tasks = [],
     recentActivities = [],
@@ -228,6 +394,42 @@ export default function MentorTeamDetail() {
       isLeader: false,
     })),
   ];
+
+  const activeStudentIds = new Set(
+    allTeamStudents.map((s) => Number(s.id)).filter(Boolean),
+  );
+  const activeStudentEmails = new Set(
+    allTeamStudents
+      .map((s) => String(s.email || "").trim().toLowerCase())
+      .filter(Boolean),
+  );
+
+  const visiblePendingInvitations = (
+    Array.isArray(pendingInvitations) ? pendingInvitations : []
+  ).filter((inv) => {
+    const recId = inv?.recipient?.id ? Number(inv.recipient.id) : null;
+    const recEmail = String(
+      inv?.recipient?.email || inv?.recipientEmail || "",
+    )
+      .trim()
+      .toLowerCase();
+    if (recId && activeStudentIds.has(recId)) return false;
+    if (recEmail && activeStudentEmails.has(recEmail)) return false;
+    const normRole = String(inv?.role || "member").trim().toLowerCase();
+    if ((normRole === "leader" || normRole === "lead") && teamLeader) {
+      return false;
+    }
+    return true;
+  });
+
+  const hasPendingLeaderInvite = visiblePendingInvitations.some((inv) => {
+    const normRole = String(inv.role || "member").trim().toLowerCase();
+    return (
+      !inv.isExpired &&
+      inv.status === "Pending" &&
+      (normRole === "leader" || normRole === "lead")
+    );
+  });
 
   // Strict Gatekeeper for Mentor Review
   const allTasksCompleted =
@@ -264,6 +466,14 @@ export default function MentorTeamDetail() {
         </Link>
 
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => openChangeLeader()}
+            className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl border-black/15 bg-white text-neutral-900 hover:border-black/35 hover:bg-neutral-50 dark:!border-white/15 dark:!bg-[#08080A] dark:!text-white dark:hover:!bg-[#141418]`}
+          >
+            <ArrowRightLeft size={14} strokeWidth={1.9} />
+            <span>Change Team Leader</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowTaskModal(true)}
@@ -358,35 +568,67 @@ export default function MentorTeamDetail() {
         <SectionCard
           title={`Team Members (${team.memberCount ?? allTeamStudents.length})`}
           subtitle="Active Team Leader badge and squad roster"
+          action={
+            <button
+              type="button"
+              onClick={() => openInviteStudent()}
+              className={`${portalPrimaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-xs dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200`}
+            >
+              <UserPlus size={13} strokeWidth={2} />
+              <span>Invite Student</span>
+            </button>
+          }
           className="dark:!border-white/12 dark:!bg-[#08080A]"
         >
           <div className="space-y-2.5">
             {allTeamStudents.length === 0 ? (
-              <EmptyState icon={Users} title="No students in this team yet" />
+              <EmptyState
+                icon={Users}
+                title="No accepted students on the team yet"
+                description={
+                  hasPendingLeaderInvite
+                    ? "Invited students will appear here as soon as they accept their invitation."
+                    : "Invite a registered student as Team Leader or Squad Member to start building the squad."
+                }
+                action={
+                  !teamLeader && !hasPendingLeaderInvite ? (
+                    <button
+                      type="button"
+                      onClick={() => openInviteStudent("leader")}
+                      className={`${portalSecondaryBtnClass} rounded-xl px-3 py-1.5 text-xs`}
+                    >
+                      <Crown size={13} strokeWidth={2} />
+                      <span>Invite Team Leader</span>
+                    </button>
+                  ) : null
+                }
+              />
             ) : (
               allTeamStudents.map((m) => (
-                <Link
+                <div
                   key={m.id}
-                  to={`/mentor/students/${m.id}`}
                   className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 transition ${
                     m.isLeader
                       ? "border-black/20 bg-neutral-100/80 hover:border-black/40 dark:border-white/20 dark:bg-[#14141A] dark:hover:border-white/40"
                       : "border-black/10 bg-neutral-50 hover:border-black/35 hover:bg-white dark:border-white/10 dark:bg-[#101014] dark:hover:border-white/35 dark:hover:bg-[#14141A]"
                   }`}
                 >
-                  <div className="flex min-w-0 items-center gap-3">
+                  <Link
+                    to={`/mentor/students/${m.id}`}
+                    className="flex min-w-0 flex-1 items-center gap-3"
+                  >
                     <div
                       className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border text-xs font-extrabold ${
                         m.isLeader
-                          ? "border-black/20 bg-neutral-950 text-white dark:border-white/20 dark:bg-white dark:text-black"
-                          : "border-black/12 bg-white text-neutral-900 dark:border-white/12 dark:bg-[#08080A] dark:text-white"
+                          ? "border-black/20 bg-[#0F172A] text-white dark:border-white/20 dark:bg-white dark:text-black"
+                          : "border-black/12 bg-white text-[#0F172A] dark:border-white/12 dark:bg-[#08080A] dark:text-white"
                       }`}
                     >
                       {getInitials(m.name)}
                     </div>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="truncate text-xs font-extrabold text-neutral-950 dark:text-white">
+                        <p className="truncate text-xs font-extrabold text-[#0F172A] hover:underline dark:text-white">
                           {m.name}
                         </p>
                         {(m.roll_no || m.rollNumber) && (
@@ -404,7 +646,7 @@ export default function MentorTeamDetail() {
                           : ""}
                       </p>
                     </div>
-                  </div>
+                  </Link>
                   {m.isLeader ? (
                     <NeutralBadge className="border-black/20 bg-white dark:border-white/20 dark:bg-[#08080A]">
                       <Crown size={11} strokeWidth={1.9} />
@@ -413,10 +655,101 @@ export default function MentorTeamDetail() {
                   ) : (
                     <NeutralBadge>Member</NeutralBadge>
                   )}
-                </Link>
+                </div>
               ))
             )}
           </div>
+
+          {visiblePendingInvitations.length > 0 && (
+            <div className="mt-4 border-t border-black/10 pt-4 dark:border-white/10">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
+                  <Clock size={12} strokeWidth={2} />
+                  <span>Pending Student Invitations ({visiblePendingInvitations.length})</span>
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                {visiblePendingInvitations.map((inv) => {
+                  const isExp = Boolean(inv.isExpired || inv.status === "Expired");
+                  const isBusy = inviteActionId === inv.id;
+                  const copied = copiedInviteKey === `inv-${inv.id}`;
+                  const normInvRole = String(inv.role || "member").trim().toLowerCase();
+                  const isLeaderInv = normInvRole === "leader" || normInvRole === "lead";
+                  return (
+                    <div
+                      key={inv.id}
+                      className="flex flex-col justify-between gap-2.5 rounded-xl border border-black/10 bg-[#FAFBF9] p-3 text-xs sm:flex-row sm:items-center dark:border-white/10 dark:bg-[#101014]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate font-bold text-[#0F172A] dark:text-white">
+                            {inv.recipient?.name || inv.recipientEmail}
+                          </span>
+                          <NeutralBadge className="whitespace-nowrap">
+                            {isLeaderInv ? "Team Leader" : "Member"}
+                          </NeutralBadge>
+                          <NeutralBadge
+                            className={`whitespace-nowrap ${
+                              isExp
+                                ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-300"
+                                : "border-[#2E8B63]/30 bg-[#E3F3EB] text-[#1E6B4B]"
+                            }`}
+                          >
+                            {isExp ? "Expired" : "Pending · 48h"}
+                          </NeutralBadge>
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                          {inv.recipientEmail}
+                        </p>
+                      </div>
+
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {!isExp && inv.invitationUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyInviteLink(inv.invitationUrl, `inv-${inv.id}`)
+                            }
+                            className={`${portalSecondaryBtnClass} cursor-pointer rounded-lg border-black/15 bg-white px-2.5 py-1 text-[11px] text-neutral-900 hover:border-[#1E6B4B] hover:text-[#1E6B4B] dark:!border-white/15 dark:!bg-[#08080A] dark:!text-white`}
+                          >
+                            {copied ? (
+                              <Check size={12} strokeWidth={2.2} className="text-[#15803D]" />
+                            ) : (
+                              <Copy size={12} strokeWidth={1.9} />
+                            )}
+                            <span>{copied ? "Copied" : "Copy Link"}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleResendPendingInvite(inv)}
+                          className={`${portalSecondaryBtnClass} cursor-pointer rounded-lg border-black/15 bg-white px-2.5 py-1 text-[11px] text-neutral-900 hover:border-black/35 disabled:opacity-50 dark:!border-white/15 dark:!bg-[#08080A] dark:!text-white`}
+                        >
+                          <RefreshCw
+                            size={12}
+                            strokeWidth={1.9}
+                            className={isBusy ? "animate-spin" : ""}
+                          />
+                          <span>{isExp ? "Re-invite" : "Re-send"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleCancelPendingInvite(inv)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-bold text-red-700 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
+                        >
+                          <Trash2 size={12} strokeWidth={1.9} />
+                          <span>{isExp ? "Remove" : "Cancel"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </SectionCard>
 
         {/* Drive Resources */}
@@ -837,6 +1170,263 @@ export default function MentorTeamDetail() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      <MentorChangeLeaderModal
+        open={showChangeLeader}
+        onClose={() => setShowChangeLeader(false)}
+        project={{
+          id: team.id,
+          title: team.title,
+          teamLeader,
+          members,
+        }}
+        preselectedStudentId={preselectedLeaderId}
+        onInviteLeader={
+          !teamLeader && !hasPendingLeaderInvite
+            ? () => {
+                setShowChangeLeader(false);
+                openInviteStudent("leader");
+              }
+            : undefined
+        }
+        onSuccess={(payload) => {
+          setSuccess(
+            payload?.message || "Team Leader reassigned successfully.",
+          );
+          load();
+        }}
+      />
+
+      <Modal
+        open={showInviteStudent}
+        onClose={() => {
+          if (!invitingStudent) setShowInviteStudent(false);
+        }}
+        title={lastCreatedInvite ? "Student Invitation Sent" : "Invite Student to Team"}
+        description={`Send a CollabX email invitation with a 48-hour join link for "${team.title}".`}
+        size="max-w-xl"
+        allowOverflow
+        footer={
+          lastCreatedInvite ? (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setLastCreatedInvite(null);
+                  setInviteModalError("");
+                }}
+                className={portalSecondaryBtnClass}
+              >
+                Invite Another Student
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowInviteStudent(false)}
+                className={portalPrimaryBtnClass}
+              >
+                Done
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowInviteStudent(false)}
+                disabled={invitingStudent}
+                className={portalSecondaryBtnClass}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="mentor-invite-student-form"
+                disabled={invitingStudent || !selectedInviteStudentId}
+                className={portalPrimaryBtnClass}
+              >
+                <Mail size={14} strokeWidth={2} />
+                <span>
+                  {invitingStudent ? "Sending Invite..." : "Send Email Invite"}
+                </span>
+              </button>
+            </div>
+          )
+        }
+      >
+        {lastCreatedInvite ? (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-[#2E8B63]/30 bg-[#E3F3EB]/70 p-4 text-xs text-[#141A18]">
+              <div className="flex items-start gap-2.5">
+                <CheckCircle2
+                  size={16}
+                  strokeWidth={2.2}
+                  className="mt-0.5 shrink-0 text-[#15803D]"
+                />
+                <div>
+                  <p className="font-bold text-[#141A18]">
+                    {lastCreatedInvite.message}
+                  </p>
+                  <p className="mt-1 text-[11px] text-[#42504B]">
+                    Invited student:{" "}
+                    <strong>
+                      {lastCreatedInvite.recipientName ||
+                        lastCreatedInvite.recipientEmail}
+                    </strong>{" "}
+                    ({lastCreatedInvite.recipientEmail})
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {lastCreatedInvite.invitationUrl && (
+              <div className="space-y-2 rounded-2xl border border-[#D4DFD7] bg-[#FAFBF9] p-3.5">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#0F172A]">
+                  Direct Invite Link (Bound to Invited Student · 48h)
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <input
+                    type="text"
+                    readOnly
+                    value={lastCreatedInvite.invitationUrl}
+                    onFocus={(e) => e.target.select()}
+                    className={`${portalInputClass} flex-1 font-mono text-[11px] text-[#0F172A]`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyInviteLink(lastCreatedInvite.invitationUrl, "modal")
+                    }
+                    className={`${portalPrimaryBtnClass} shrink-0 cursor-pointer rounded-xl px-4 py-2 text-xs`}
+                  >
+                    {copiedInviteKey === "modal" ? (
+                      <Check size={14} strokeWidth={2.2} />
+                    ) : (
+                      <Copy size={14} strokeWidth={2} />
+                    )}
+                    <span>
+                      {copiedInviteKey === "modal"
+                        ? "Link Copied!"
+                        : "Copy Invite Link"}
+                    </span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#5C6B66]">
+                  Only {lastCreatedInvite.recipientEmail} can accept this invite link.
+                </p>
+              </div>
+            )}
+          </div>
+        ) : (
+          <form
+            id="mentor-invite-student-form"
+            onSubmit={handleSendStudentInvite}
+            className="space-y-4"
+          >
+            {inviteModalError && <ErrorAlert message={inviteModalError} />}
+
+            <div>
+              <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#0F172A]">
+                Invitation Role
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInviteModalError("");
+                    setInviteRole("member");
+                  }}
+                  className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                    inviteRole === "member"
+                      ? "border-[#141A17] bg-[#141A17] text-[#BEF264]"
+                      : "border-[#D4DFD7] bg-white text-[#42504B] hover:border-[#15803D]"
+                  }`}
+                >
+                  <Users size={13} strokeWidth={2} />
+                  <span>Squad Member</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(teamLeader || hasPendingLeaderInvite)}
+                  onClick={() => {
+                    setInviteModalError("");
+                    setInviteRole("leader");
+                  }}
+                  title={
+                    teamLeader
+                      ? "Project already has an active Team Leader"
+                      : hasPendingLeaderInvite
+                        ? "Cancel the existing pending Team Leader invite first"
+                        : "Invite student as Team Leader"
+                  }
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                    Boolean(teamLeader || hasPendingLeaderInvite)
+                      ? "cursor-not-allowed border-[#E4EDE7] bg-[#F5F7F5] text-[#8E9E97]"
+                      : inviteRole === "leader"
+                        ? "cursor-pointer border-[#141A17] bg-[#141A17] text-[#BEF264]"
+                        : "cursor-pointer border-[#D4DFD7] bg-white text-[#42504B] hover:border-[#15803D]"
+                  }`}
+                >
+                  <Crown size={13} strokeWidth={2} />
+                  <span>Team Leader</span>
+                </button>
+              </div>
+              {(teamLeader || hasPendingLeaderInvite) && (
+                <p className="mt-1 text-[11px] text-[#5C6B66]">
+                  {teamLeader
+                    ? "Active Team Leader assigned — use Change Team Leader to reassign."
+                    : "A Team Leader invite is pending. Cancel it below to invite a different Team Leader."}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#0F172A]">
+                Select Eligible Student
+              </label>
+              <SearchableSelect
+                options={inviteStudents
+                  .filter((s) => {
+                    const alreadyMember = allTeamStudents.some(
+                      (member) => Number(member.id) === Number(s.id),
+                    );
+                    const alreadyPending = visiblePendingInvitations.some(
+                      (inv) =>
+                        !inv.isExpired &&
+                        inv.status === "Pending" &&
+                        (Number(inv.recipient?.id) === Number(s.id) ||
+                          String(inv.recipientEmail || "").toLowerCase() ===
+                            String(s.email || "").toLowerCase()),
+                    );
+                    return !alreadyMember && !alreadyPending;
+                  })
+                  .map((s) => ({
+                    value: String(s.id),
+                    label: s.name || s.email,
+                    sublabel: s.roll_no ? `${s.email} · ${s.roll_no}` : s.email,
+                    badge: s.isAssignedToMe ? "Assigned" : null,
+                    keywords: `${s.name || ""} ${s.email || ""} ${s.roll_no || ""}`,
+                  }))}
+                value={selectedInviteStudentId}
+                onChange={(val) => {
+                  setInviteModalError("");
+                  setSelectedInviteStudentId(val);
+                }}
+                disabled={loadingInviteStudents || invitingStudent}
+                placeholder={
+                  loadingInviteStudents
+                    ? "Loading eligible students..."
+                    : "Search and select a student..."
+                }
+                searchPlaceholder="Search by name, email, or roll no..."
+                emptyMessage="No additional eligible students found."
+                allowEmpty
+              />
+              <p className="mt-2 text-[11px] text-[#5C6B66]">
+                Invites are strictly limited to active, verified students registered on CollabX. CollabX sends an invitation email and generates a 48-hour copyable join link bound to that student.
+              </p>
+            </div>
+          </form>
+        )}
       </Modal>
     </div>
   );

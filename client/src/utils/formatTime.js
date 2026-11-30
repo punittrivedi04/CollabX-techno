@@ -11,8 +11,11 @@ const normalizeTzString = (str) => {
 };
 
 /**
- * Parse a timestamp cleanly against explicit offsets ('Z', '-08', '+05:30')
- * OR naive wall-clock strings ('YYYY-MM-DD HH:MM:SS') without blindly appending 'Z'.
+ * Parse a timestamp cleanly into an exact instant:
+ * - Explicit offset/UTC strings ('Z', '-08', '-08:00', '+05:30', 'GMT', 'UTC') preserve exact instant.
+ * - Timezone-naive SQL/ISO date-time strings ('YYYY-MM-DD HH:MM:SS' or 'YYYY-MM-DDTHH:MM:SS')
+ *   are treated unambiguously as UTC so every browser converts them accurately to local time.
+ * - Date-only calendar strings ('YYYY-MM-DD') stay local midnight to prevent date drift.
  */
 export function parseTimestamp(rawDate) {
   if (rawDate === null || rawDate === undefined || rawDate === "") return null;
@@ -35,20 +38,24 @@ export function parseTimestamp(rawDate) {
     return Number.isNaN(parsedTz.getTime()) ? null : parsedTz;
   }
 
-  // Naive strings (no offset) parse in the viewer's browser local timezone — never force 'Z'
+  // Naive SQL/ISO strings: date-time parses as UTC; date-only stays local calendar date
   const naiveMatch = trimmed.match(NAIVE_TS_REGEX);
   if (naiveMatch) {
     const year = Number(naiveMatch[1]);
     const month = Number(naiveMatch[2]) - 1;
     const day = Number(naiveMatch[3]);
-    const hour = Number(naiveMatch[4] ?? 0);
+    if (naiveMatch[4] === undefined) {
+      const localDate = new Date(year, month, day, 0, 0, 0, 0);
+      return Number.isNaN(localDate.getTime()) ? null : localDate;
+    }
+    const hour = Number(naiveMatch[4]);
     const minute = Number(naiveMatch[5] ?? 0);
     const second = Number(naiveMatch[6] ?? 0);
     const ms = naiveMatch[7]
       ? Number(naiveMatch[7].slice(0, 3).padEnd(3, "0"))
       : 0;
-    const localDate = new Date(year, month, day, hour, minute, second, ms);
-    return Number.isNaN(localDate.getTime()) ? null : localDate;
+    const utcDate = new Date(Date.UTC(year, month, day, hour, minute, second, ms));
+    return Number.isNaN(utcDate.getTime()) ? null : utcDate;
   }
 
   const fallback = new Date(trimmed);

@@ -12,7 +12,8 @@ const normalizeTzString = (str) => {
 /**
  * Parse a Date, epoch ms, or timestamp string cleanly:
  * - Explicit offset/UTC strings ('-08', '-08:00', '+05:30', 'Z') preserve exact UTC instant.
- * - Naive TIMESTAMP WITHOUT TIME ZONE strings parse in server OS local time without forcing 'Z'.
+ * - Timezone-naive SQL/ISO date-time strings ('YYYY-MM-DD HH:MM:SS') are treated unambiguously as UTC.
+ * - Date-only calendar strings ('YYYY-MM-DD') parse at local midnight.
  */
 export const parseTimestamp = (rawDate) => {
     if (rawDate === null || rawDate === undefined || rawDate === "") return null;
@@ -37,12 +38,16 @@ export const parseTimestamp = (rawDate) => {
         const year = Number(naive[1]);
         const month = Number(naive[2]) - 1;
         const day = Number(naive[3]);
-        const hour = Number(naive[4] ?? 0);
+        if (naive[4] === undefined) {
+            const localDate = new Date(year, month, day, 0, 0, 0, 0);
+            return Number.isNaN(localDate.getTime()) ? null : localDate;
+        }
+        const hour = Number(naive[4]);
         const minute = Number(naive[5] ?? 0);
         const second = Number(naive[6] ?? 0);
         const ms = naive[7] ? Number(naive[7].slice(0, 3).padEnd(3, "0")) : 0;
-        const localDate = new Date(year, month, day, hour, minute, second, ms);
-        return Number.isNaN(localDate.getTime()) ? null : localDate;
+        const utcDate = new Date(Date.UTC(year, month, day, hour, minute, second, ms));
+        return Number.isNaN(utcDate.getTime()) ? null : utcDate;
     }
 
     const fallback = new Date(str);

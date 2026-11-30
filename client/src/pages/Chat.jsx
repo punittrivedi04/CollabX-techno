@@ -12,13 +12,15 @@ import {
   Shield,
   Lock,
   Trash2,
+  MoreHorizontal,
 } from "lucide-react";
 
 import api from "../services/api";
 import { getSocket } from "../services/socket";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
-import { formatLocalTime, parseTimestamp } from "../utils/formatTime";
+import { formatLocalDateTime, formatLocalTime, parseTimestamp } from "../utils/formatTime";
+import { ChatDeleteSheet, useChatLongPress } from "../components/portal/ChatMessageDelete";
 
 const getId = (value) => String(value?._id || value?.id || value || "");
 
@@ -182,12 +184,18 @@ export default function Chat() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [sheetMessage, setSheetMessage] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
 
   const [error, setError] = useState("");
 
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
+
+  const { cancel: cancelLongPress, getTouchHandlers } = useChatLongPress(
+    (msgItem) => setSheetMessage(msgItem),
+    480,
+  );
 
   const currentUserId = getId(user);
 
@@ -250,6 +258,7 @@ export default function Chat() {
       setError("");
       setMessages([]);
       setConfirmDeleteId(null);
+      setSheetMessage(null);
 
       try {
         const response = await api.get(`/messages/${projectId}`, {
@@ -314,6 +323,9 @@ export default function Chat() {
         );
         setConfirmDeleteId((current) =>
           String(current) === deletedId ? null : current,
+        );
+        setSheetMessage((current) =>
+          current && String(current._id || current.id) === deletedId ? null : current,
         );
       };
 
@@ -447,6 +459,9 @@ export default function Chat() {
         current.filter((item) => String(item._id || item.id) !== String(msgId)),
       );
       setConfirmDeleteId(null);
+      setSheetMessage((current) =>
+        current && String(current._id || current.id) === String(msgId) ? null : current,
+      );
     } catch (err) {
       setError(getError(err));
     } finally {
@@ -649,7 +664,10 @@ export default function Chat() {
               </header>
 
               {/* MESSAGES */}
-              <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
+              <div
+                onScroll={cancelLongPress}
+                className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6"
+              >
                 <div className="py-1 text-center">
                   <span className="rounded-full border border-[#DCE5DF] dark:border-[#24322B] bg-white dark:bg-[#0C120F] px-3.5 py-1 text-[11px] font-semibold text-[#5C6B66] dark:text-[#94A89D]">
                     {channel === "unofficial"
@@ -715,7 +733,7 @@ export default function Chat() {
                           <div className="group relative flex items-center gap-1.5">
                             {isMine &&
                               (confirmDeleteId === msgId ? (
-                                <div className="flex items-center gap-1 rounded-full border border-red-200 dark:border-red-900/60 bg-white dark:bg-[#0C120F] px-2 py-1 text-[11px] font-semibold text-red-600 dark:text-red-400 shadow-2xs">
+                                <div className="hidden items-center gap-1 rounded-full border border-red-200 dark:border-red-900/60 bg-white dark:bg-[#0C120F] px-2 py-1 text-[11px] font-semibold text-red-600 dark:text-red-400 shadow-2xs sm:flex">
                                   <span className="px-1">Delete?</span>
                                   <button
                                     type="button"
@@ -748,16 +766,18 @@ export default function Chat() {
                                   onClick={() => setConfirmDeleteId(msgId)}
                                   aria-label="Delete message for everyone"
                                   title="Delete for everyone"
-                                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-transparent text-[#8E9E97] dark:text-[#6E8579] opacity-0 transition hover:border-red-200 dark:hover:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 focus:opacity-100 group-hover:opacity-100"
+                                  className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-full border border-transparent text-[#8E9E97] dark:text-[#6E8579] opacity-0 transition hover:border-red-200 dark:hover:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 focus:opacity-100 group-hover:opacity-100 sm:flex"
                                 >
                                   <Trash2 size={14} />
                                 </button>
                               ))}
 
                             <div
+                              {...getTouchHandlers(item, isMine)}
+                              style={isMine ? { WebkitTouchCallout: "none" } : undefined}
                               className={`min-w-[90px] rounded-2xl px-4 py-2.5 text-sm leading-6 shadow-2xs ${
                                 isMine
-                                  ? "rounded-br-sm bg-[#2E8B63] text-white"
+                                  ? "select-none sm:select-text rounded-br-sm bg-[#2E8B63] text-white"
                                   : "rounded-bl-sm border border-[#DCE5DF] dark:border-[#1F2C26] bg-white dark:bg-[#161F1B] text-[#141A18] dark:text-slate-100"
                               }`}
                             >
@@ -767,9 +787,25 @@ export default function Chat() {
                             </div>
                           </div>
 
-                          <span className="mt-1 px-1 text-[10px] font-medium text-[#6B7B75] dark:text-[#869B90]">
-                            {formatTime(item.created_at || item.createdAt)}
-                          </span>
+                          <div className="mt-1 flex items-center gap-1.5 px-1">
+                            <span
+                              title={formatLocalDateTime(item.created_at || item.createdAt)}
+                              className="text-[10px] font-medium text-[#6B7B75] dark:text-[#869B90]"
+                            >
+                              {formatTime(item.created_at || item.createdAt)}
+                            </span>
+                            {isMine && (
+                              <button
+                                type="button"
+                                onClick={() => setSheetMessage(item)}
+                                aria-label="Message actions"
+                                title="Message options"
+                                className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[#6B7B75] transition hover:bg-[#EFF4F0] hover:text-[#141A18] sm:hidden"
+                              >
+                                <MoreHorizontal size={13} />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -830,6 +866,14 @@ export default function Chat() {
           )}
         </section>
       </div>
+
+      <ChatDeleteSheet
+        open={Boolean(sheetMessage)}
+        message={sheetMessage}
+        deleting={Boolean(sheetMessage && deletingId === getId(sheetMessage))}
+        onConfirm={() => sheetMessage && handleDeleteMessage(getId(sheetMessage))}
+        onClose={() => setSheetMessage(null)}
+      />
     </div>
   );
 }

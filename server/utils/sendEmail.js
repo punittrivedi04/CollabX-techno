@@ -536,30 +536,65 @@ export const sendNotificationEmail = async ({
 };
 
 /**
- * 6. Team & Mentor Invitation Email
+ * 6. Team & Mentor Invitation Email (Supports Student Member, Team Leader, & Faculty Mentor invites)
  */
+const escapeEmailHtml = (value) =>
+    String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
 export const sendInvitationEmail = async ({
     to,
     inviterName = "A team leader",
+    inviterRole = "",
+    recipientName = "",
     projectName = "Engineering Project",
     invitationUrl,
     role = "member",
 }) => {
     try {
-        const isMentor = role === "mentor";
+        const normalizedRole = String(role || "member").trim().toLowerCase();
+        const isMentor = normalizedRole === "mentor";
+        const isLeader = normalizedRole === "leader";
+
+        const safeProjectName = escapeEmailHtml(projectName);
+        const safeInviterName = escapeEmailHtml(inviterName);
+        const safeInviterRole = escapeEmailHtml(inviterRole);
+        const safeRecipientName = escapeEmailHtml(recipientName);
+        const safeUrl = String(invitationUrl || "").trim();
+
         const subject = isMentor
             ? `Invitation to Mentor Project: "${projectName}" on CollabX`
-            : `You're invited to join squad "${projectName}" on CollabX`;
+            : isLeader
+                ? `You're assigned as Team Leader for "${projectName}" on CollabX`
+                : `You're invited to join squad "${projectName}" on CollabX`;
 
-        const headline = isMentor ? "Mentor Project Invitation" : "Squad Team Invitation";
-        const roleLabel = isMentor ? "Faculty Mentor" : "Squad Member";
+        const headline = isMentor
+            ? "Mentor Project Invitation"
+            : isLeader
+                ? "Team Leader Assignment & Invite"
+                : "Squad Team Invitation";
+        const roleLabel = isMentor
+            ? "Faculty Mentor"
+            : isLeader
+                ? "Team Leader"
+                : "Squad Member";
+        const badge = isLeader ? "TEAM LEADER" : "INVITATION";
+
+        const inviterPrefix = safeInviterRole ? `${safeInviterRole} ` : "";
+        const actionPhrase = isLeader
+            ? "has assigned you as Team Leader for the project"
+            : "has invited you to join the project";
 
         const bodyContent = `
             <p style="margin: 0 0 16px; font-size: 14px; line-height: 22px; color: #d4d4d8;">
-                Hello,
+                Hello${safeRecipientName ? ` <strong style="color: #ffffff;">${safeRecipientName}</strong>` : ""},
             </p>
             <p style="margin: 0 0 20px; font-size: 14px; line-height: 22px; color: #a1a1aa;">
-                <strong style="color: #ffffff;">${inviterName}</strong> has invited you to join the project <strong style="color: #ffffff;">"${projectName}"</strong> as a <span style="background-color: #27272a; color: #38bdf8; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 700;">${roleLabel}</span> on CollabX.
+                ${inviterPrefix}<strong style="color: #ffffff;">${safeInviterName}</strong> ${actionPhrase} <strong style="color: #ffffff;">"${safeProjectName}"</strong> as a <span style="background-color: #27272a; color: #38bdf8; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 700;">${roleLabel}</span> on CollabX.
             </p>
 
             <div style="background-color: #1c1917; border: 1px solid #3f3f46; border-radius: 12px; padding: 18px 20px; margin: 24px 0; text-align: center;">
@@ -567,19 +602,21 @@ export const sendInvitationEmail = async ({
                     ⏳ Invitation link valid for 48 hours only
                 </span>
                 <p style="margin: 0; font-size: 13px; color: #a1a1aa;">
-                    Click the button below to review and accept the team invitation:
+                    ${isLeader
+                        ? "Click the button below to confirm your Team Leader workspace and open the project:"
+                        : "Click the button below to review and accept the team invitation:"}
                 </p>
             </div>
 
             <div style="text-align: center; margin: 28px 0 15px;">
-                <a href="${invitationUrl}" style="display: inline-block; background-color: #dc2626; color: #ffffff; text-decoration: none; padding: 12px 28px; border-radius: 10px; font-size: 14px; font-weight: 700;">
-                    Accept Invitation & Join →
+                <a href="${safeUrl}" style="display: inline-block; background-color: #dc2626; color: #ffffff; text-decoration: none; padding: 12px 28px; border-radius: 10px; font-size: 14px; font-weight: 700;">
+                    ${isLeader ? "Open Project Workspace →" : "Accept Invitation & Join →"}
                 </a>
             </div>
 
             <p style="margin: 20px 0 0; font-size: 11px; color: #71717a; text-align: center; word-break: break-all;">
                 Or copy and paste this link in your browser:<br/>
-                <a href="${invitationUrl}" style="color: #94a3b8; text-decoration: underline;">${invitationUrl}</a>
+                <a href="${safeUrl}" style="color: #94a3b8; text-decoration: underline;">${safeUrl}</a>
             </p>
         `;
 
@@ -587,7 +624,7 @@ export const sendInvitationEmail = async ({
             headline,
             subheadline: "Project Squad Collaboration",
             bodyContent,
-            badge: "INVITATION",
+            badge,
         });
 
         return await sendEmail({ to, subject, html });

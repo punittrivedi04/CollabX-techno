@@ -1,9 +1,11 @@
 import pool from "../config/db.js";
 import { formatProject, parsePositiveInt, isSafeHttpUrl, isPresentHttpUrl, pickAllowedFields } from "../utils/formatters.js";
+import { getEffectiveRole } from "../middleware/auth.middleware.js";
 import { isDirector } from "../middleware/directorGuard.js";
 import { readCache, invalidateAllCaches } from "../utils/microCache.js";
 import logActivity from "../utils/activityLogger.js";
 import { purgeProjectAndDependents } from "../utils/projectCleanup.js";
+import { createAndSendStudentInvitation } from "../utils/inviteHelper.js";
 
 const VALID_STATUSES = ["Planning", "In Progress", "Completed", "On Hold", "Archived"];
 const VALID_PRIORITIES = ["Low", "Medium", "High"];
@@ -13,8 +15,8 @@ const MAX_DESC_LEN = 2000;
 // 1. CREATE PROJECT
 export const createProject = async (req, res, next) => {
     try {
-        // Strict field allowlist: ignores injected owner_id, mentor_id (direct assignment), role, created_by, id, etc.
-        // mentorId triggers a pending mentor invitation — mentor must accept before being assigned to projects.mentor_id
+        // Strict field allowlist: student cannot override owner_id or mentor_id directly;
+        // mentor assigns an eligible student as Team Leader (owner_id) and links themselves as mentor_id.
         const {
             name,
             title,
@@ -27,8 +29,15 @@ export const createProject = async (req, res, next) => {
             pptUrl,
             progress,
             teamMembers,
+            inviteEmails,
             mentorId,
             mentor_id,
+            teamLeaderId,
+            team_leader_id,
+            leaderId,
+            leader_id,
+            ownerId: bodyOwnerId,
+            owner_id: bodyOwnerSnakeId,
         } = pickAllowedFields(req.body, [
             "name",
             "title",
@@ -41,8 +50,15 @@ export const createProject = async (req, res, next) => {
             "pptUrl",
             "progress",
             "teamMembers",
+            "inviteEmails",
             "mentorId",
             "mentor_id",
+            "teamLeaderId",
+            "team_leader_id",
+            "leaderId",
+            "leader_id",
+            "ownerId",
+            "owner_id",
         ]);
 
         const rawTitle = title !== undefined ? title : name;
@@ -101,37 +117,130 @@ export const createProject = async (req, res, next) => {
         const projectStatus = VALID_STATUSES.includes(status) ? status : "Planning";
         const projectPriority = VALID_PRIORITIES.includes(priority) ? priority : "Medium";
         const projectProgress = 0; // New projects strictly start with 0% progress
-        const ownerId = req.user.id;
 
         // Role check: Director operates in read-only mode. Students/mentors/admins can create new projects.
-        const role = String(req.user.role || "").toLowerCase();
-        if (role === "director" || isDirector(req.user)) {
+        const effectiveRole = getEffectiveRole(req.user);
+        if (effectiveRole === "director" || isDirector(req.user)) {
             return res.status(403).json({
                 success: false,
                 message: "Director operates in read-only executive mode. Project creation is not permitted.",
             });
         }
 
-        // Anti-Double Submit / Race Condition Protection (5-second idempotency window per owner & title)
+        let ownerId = req.user.id;
+        let ownerInfo = {
+            id: req.user.id,
+            _id: req.user.id,
+            name: req.user.name,
+            email: req.user.email,
+            roll_no: req.user.roll_no || "",
+        };
+        let assignedMentorId = null;
+
+        const rawLeaderInput =
+            teamLeaderId ?? team_leader_id ?? leaderId ?? leader_id ?? bodyOwnerId ?? bodyOwnerSnakeId;
+
+        let invitedLeaderUser = null;
+
+        if (effectiveRole === "mentor") {
+            // Creating mentor is automatically linked & authorized on the project.
+            // Selected Team Leader receives a formal invitation and assumes owner_id upon acceptance.
+            assignedMentorId = req.user.id;
+
+            const requestedLeaderId = parsePositiveInt(rawLeaderInput);
+            if (!requestedLeaderId) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Please select an eligible student to invite as Team Leader.",
+                });
+            }
+
+            const { rows: leaderRows } = await pool.query(
+                `SELECT id, name, email, roll_no, role, is_active, is_verified
+                 FROM users
+                 WHERE id = $1;`,
+                [requestedLeaderId]
+            );
+            const leaderUser = leaderRows[0];
+            if (
+                !leaderUser ||
+                !leaderUser.is_active ||
+                leaderUser.is_verified === false ||
+                String(leaderUser.role || "student").toLowerCase().trim() !== "student"
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Selected Team Leader must be an active, verified student account.",
+                });
+            }
+
+            invitedLeaderUser = {
+                id: leaderUser.id,
+                _id: leaderUser.id,
+                name: leaderUser.name,
+                email: leaderUser.email,
+                roll_no: leaderUser.roll_no || "",
+            };
+            ownerId = null;
+            ownerInfo = null;
+        } else if (effectiveRole === "admin" && rawLeaderInput !== undefined && rawLeaderInput !== null && rawLeaderInput !== "") {
+            const requestedLeaderId = parsePositiveInt(rawLeaderInput);
+            if (!requestedLeaderId) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Valid teamLeaderId is required.",
+                });
+            }
+            const { rows: leaderRows } = await pool.query(
+                `SELECT id, name, email, roll_no, role, is_active, is_verified
+                 FROM users
+                 WHERE id = $1;`,
+                [requestedLeaderId]
+            );
+            const leaderUser = leaderRows[0];
+            if (
+                !leaderUser ||
+                !leaderUser.is_active ||
+                leaderUser.is_verified === false ||
+                String(leaderUser.role || "").toLowerCase().trim() === "director"
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Selected Team Leader must be an active, verified user.",
+                });
+            }
+            ownerId = leaderUser.id;
+            ownerInfo = {
+                id: leaderUser.id,
+                _id: leaderUser.id,
+                name: leaderUser.name,
+                email: leaderUser.email,
+                roll_no: leaderUser.roll_no || "",
+            };
+        }
+
+        // Anti-Double Submit / Race Condition Protection (5-second idempotency window per owner, mentor & title)
         const duplicateCheck = await pool.query(
             `SELECT * FROM projects
-             WHERE owner_id = $1 AND LOWER(TRIM(title)) = LOWER(TRIM($2))
+             WHERE owner_id IS NOT DISTINCT FROM $1
+               AND mentor_id IS NOT DISTINCT FROM $2
+               AND LOWER(TRIM(title)) = LOWER(TRIM($3))
                AND created_at > NOW() - INTERVAL '5 seconds'
              ORDER BY created_at DESC LIMIT 1;`,
-            [ownerId, projectTitle]
+            [ownerId, assignedMentorId, projectTitle]
         );
         if (duplicateCheck.rows.length > 0) {
             return res.status(200).json({
                 success: true,
                 message: "Project created successfully",
-                project: formatProject(duplicateCheck.rows[0]),
-                data: formatProject(duplicateCheck.rows[0]),
+                project: formatProject(duplicateCheck.rows[0], [], ownerInfo),
+                data: formatProject(duplicateCheck.rows[0], [], ownerInfo),
             });
         }
 
         const insertRes = await pool.query(`
-            INSERT INTO projects (title, description, status, priority, progress, deadline, owner_id, github_url, demo_url, ppt_url, created_at, updated_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())
+            INSERT INTO projects (title, description, status, priority, progress, deadline, owner_id, mentor_id, github_url, demo_url, ppt_url, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW())
             RETURNING *;
         `, [
             projectTitle,
@@ -141,6 +250,7 @@ export const createProject = async (req, res, next) => {
             projectProgress,
             projectDeadline,
             ownerId,
+            assignedMentorId,
             cleanGithub,
             cleanDemo,
             cleanPpt,
@@ -148,37 +258,60 @@ export const createProject = async (req, res, next) => {
 
         const project = insertRes.rows[0];
 
-        // If teamMembers provided (array of user IDs), validate active users before inserting
+        // If teamMembers provided (array of user IDs), validate active eligible students.
+        // For mentors: NEVER force-add unconsented students into project_members; send Pending invitations instead.
         const addedMembers = [];
+        const invitedMembers = [];
         if (Array.isArray(teamMembers) && teamMembers.length > 0) {
+            const excludedLeaderId = invitedLeaderUser?.id || ownerId;
             const candidateIds = [
                 ...new Set(
                     teamMembers
                         .slice(0, 50)
                         .map((id) => parsePositiveInt(id))
-                        .filter((id) => id && id !== ownerId)
+                        .filter((id) => id && id !== excludedLeaderId && id !== assignedMentorId)
                 ),
             ];
             if (candidateIds.length > 0) {
-                const validUsersRes = await pool.query(
-                    "SELECT id FROM users WHERE id = ANY($1) AND is_active = TRUE;",
-                    [candidateIds]
-                );
+                const memberQuery =
+                    effectiveRole === "mentor"
+                        ? "SELECT id, name, email, roll_no FROM users WHERE id = ANY($1) AND is_active = TRUE AND COALESCE(is_verified, TRUE) = TRUE AND LOWER(COALESCE(role, 'student')) = 'student';"
+                        : "SELECT id, name, email, roll_no FROM users WHERE id = ANY($1) AND is_active = TRUE AND COALESCE(is_verified, TRUE) = TRUE;";
+                const validUsersRes = await pool.query(memberQuery, [candidateIds]);
                 for (const row of validUsersRes.rows) {
-                    await pool.query(`
-                        INSERT INTO project_members (project_id, user_id, role)
-                        VALUES ($1, $2, 'member')
-                        ON CONFLICT (project_id, user_id) DO NOTHING;
-                    `, [project.id, row.id]);
-                    addedMembers.push({ id: row.id, _id: row.id });
+                    const userSummary = {
+                        id: row.id,
+                        _id: row.id,
+                        name: row.name,
+                        email: row.email,
+                        roll_no: row.roll_no || "",
+                        role: "member",
+                    };
+                    if (effectiveRole === "mentor") {
+                        invitedMembers.push(userSummary);
+                    } else {
+                        await pool.query(`
+                            INSERT INTO project_members (project_id, user_id, role)
+                            VALUES ($1, $2, 'member')
+                            ON CONFLICT (project_id, user_id) DO NOTHING;
+                        `, [project.id, row.id]);
+                        addedMembers.push(userSummary);
+                    }
                 }
             }
         }
 
+        const io = req.app?.get("io");
+
         // Optional Student-Driven Mentor Invitation: never assigns projects.mentor_id directly; mentor must accept
         let mentorInvitation = null;
         const rawMentorId = mentorId ?? mentor_id;
-        if (rawMentorId !== undefined && rawMentorId !== null && rawMentorId !== "") {
+        if (
+            effectiveRole !== "mentor" &&
+            rawMentorId !== undefined &&
+            rawMentorId !== null &&
+            rawMentorId !== ""
+        ) {
             const parsedMentorId = parsePositiveInt(rawMentorId);
             if (parsedMentorId && parsedMentorId !== ownerId) {
                 const mentorRes = await pool.query(
@@ -209,7 +342,6 @@ export const createProject = async (req, res, next) => {
                             `${req.user.name} invited you to mentor project "${project.title}". Accept or decline from your Mentor Dashboard.`,
                         ]
                     );
-                    const io = req.app.get("io");
                     if (io && notifRes.rows[0]) {
                         io.to(`user:${targetMentor.id}`).emit("notification:new", {
                             id: notifRes.rows[0].id,
@@ -226,20 +358,223 @@ export const createProject = async (req, res, next) => {
             }
         }
 
+        const inviteRecipientsSummary = [];
+
+        if (effectiveRole === "mentor") {
+            await logActivity({
+                projectId: project.id,
+                userId: req.user.id,
+                action: "MENTOR_PROJECT_CREATED",
+                description: `Mentor ${req.user.name} created project "${project.title}" and invited ${invitedLeaderUser.name} as Team Leader`,
+                entityType: "Project",
+                entityId: project.id,
+                metadata: {
+                    mentorId: req.user.id,
+                    invitedTeamLeaderId: invitedLeaderUser.id,
+                    invitedMemberCount: invitedMembers.length,
+                },
+            });
+
+            // 1. Dispatch formal CollabX invite link & notification to invited Team Leader (no forced addition)
+            const leaderInviteRes = await createAndSendStudentInvitation({
+                req,
+                projectId: project.id,
+                projectTitle: project.title,
+                senderId: req.user.id,
+                senderName: req.user.name,
+                senderRoleLabel: "Faculty Mentor",
+                recipientEmail: invitedLeaderUser.email,
+                recipientId: invitedLeaderUser.id,
+                recipientName: invitedLeaderUser.name,
+                inviteRole: "leader",
+                initialStatus: "Pending",
+            });
+            if (leaderInviteRes) {
+                inviteRecipientsSummary.push({
+                    id: invitedLeaderUser.id,
+                    name: invitedLeaderUser.name,
+                    email: invitedLeaderUser.email,
+                    role: "leader",
+                    emailQueued: true,
+                });
+            }
+
+            const leaderNotif = await pool.query(
+                `INSERT INTO notifications (user_id, title, message, type, is_read, created_at)
+                 VALUES ($1, 'Team Leader Invitation', $2, 'invitation', FALSE, NOW())
+                 RETURNING id, title, message, type, is_read, created_at;`,
+                [
+                    invitedLeaderUser.id,
+                    `Mentor ${req.user.name} invited you to lead project "${project.title}" as Team Leader. Accept or decline on Team / Projects within 48 hours.`,
+                ]
+            );
+            if (io && leaderNotif.rows[0]) {
+                io.to(`user:${invitedLeaderUser.id}`).emit("notification:new", {
+                    id: leaderNotif.rows[0].id,
+                    _id: leaderNotif.rows[0].id,
+                    title: leaderNotif.rows[0].title,
+                    message: leaderNotif.rows[0].message,
+                    type: leaderNotif.rows[0].type,
+                    project: project.id,
+                    isRead: false,
+                    createdAt: leaderNotif.rows[0].created_at,
+                });
+            }
+
+            // 2. Dispatch formal CollabX invite link & notification to each invited student member (no forced addition)
+            for (const m of invitedMembers) {
+                const memInviteRes = await createAndSendStudentInvitation({
+                    req,
+                    projectId: project.id,
+                    projectTitle: project.title,
+                    senderId: req.user.id,
+                    senderName: req.user.name,
+                    senderRoleLabel: "Faculty Mentor",
+                    recipientEmail: m.email,
+                    recipientId: m.id,
+                    recipientName: m.name,
+                    inviteRole: "member",
+                    initialStatus: "Pending",
+                });
+                if (memInviteRes) {
+                    inviteRecipientsSummary.push({
+                        id: m.id,
+                        name: m.name,
+                        email: m.email,
+                        role: "member",
+                        emailQueued: true,
+                    });
+                }
+
+                const memNotif = await pool.query(
+                    `INSERT INTO notifications (user_id, title, message, type, is_read, created_at)
+                     VALUES ($1, 'Team Invitation', $2, 'invitation', FALSE, NOW())
+                     RETURNING id, title, message, type, is_read, created_at;`,
+                    [
+                        m.id,
+                        `Mentor ${req.user.name} invited you to join project "${project.title}" as a squad member. Accept or decline on Team / Projects within 48 hours.`,
+                    ]
+                );
+                if (io && memNotif.rows[0]) {
+                    io.to(`user:${m.id}`).emit("notification:new", {
+                        id: memNotif.rows[0].id,
+                        _id: memNotif.rows[0].id,
+                        title: memNotif.rows[0].title,
+                        message: memNotif.rows[0].message,
+                        type: memNotif.rows[0].type,
+                        project: project.id,
+                        isRead: false,
+                        createdAt: memNotif.rows[0].created_at,
+                    });
+                }
+            }
+
+            // 3. Optional extra student inviteEmails (only registered active verified students)
+            if (Array.isArray(inviteEmails) && inviteEmails.length > 0) {
+                const alreadyHandledEmails = new Set([
+                    String(invitedLeaderUser.email || "").toLowerCase(),
+                    ...invitedMembers.map((m) => String(m.email || "").toLowerCase()),
+                ]);
+                const cleanEmailList = [
+                    ...new Set(
+                        inviteEmails
+                            .slice(0, 20)
+                            .map((e) => (typeof e === "string" ? e.trim().toLowerCase() : ""))
+                            .filter((e) => e && e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && !alreadyHandledEmails.has(e))
+                    ),
+                ];
+
+                for (const invEmail of cleanEmailList) {
+                    const userLookup = await pool.query(
+                        "SELECT id, name, email, role, is_active, is_verified FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1;",
+                        [invEmail]
+                    );
+                    const recUser = userLookup.rows[0] || null;
+                    if (
+                        !recUser ||
+                        !recUser.is_active ||
+                        recUser.is_verified === false ||
+                        String(recUser.role || "student").toLowerCase().trim() !== "student"
+                    ) {
+                        continue;
+                    }
+                    const emailInviteRes = await createAndSendStudentInvitation({
+                        req,
+                        projectId: project.id,
+                        projectTitle: project.title,
+                        senderId: req.user.id,
+                        senderName: req.user.name,
+                        senderRoleLabel: "Faculty Mentor",
+                        recipientEmail: invEmail,
+                        recipientId: recUser ? recUser.id : null,
+                        recipientName: recUser ? recUser.name : "",
+                        inviteRole: "member",
+                        initialStatus: "Pending",
+                    });
+                    if (emailInviteRes) {
+                        inviteRecipientsSummary.push({
+                            id: recUser ? recUser.id : null,
+                            name: recUser ? recUser.name : invEmail,
+                            email: invEmail,
+                            role: "member",
+                            emailQueued: true,
+                        });
+                    }
+                    if (recUser) {
+                        const invNotif = await pool.query(
+                            `INSERT INTO notifications (user_id, title, message, type, is_read, created_at)
+                             VALUES ($1, 'Team Invitation', $2, 'invitation', FALSE, NOW())
+                             RETURNING id, title, message, type, is_read, created_at;`,
+                            [
+                                recUser.id,
+                                `Mentor ${req.user.name} invited you to join project "${project.title}" (valid for 48 hours).`,
+                            ]
+                        );
+                        if (io && invNotif.rows[0]) {
+                            io.to(`user:${recUser.id}`).emit("notification:new", {
+                                id: invNotif.rows[0].id,
+                                _id: invNotif.rows[0].id,
+                                title: invNotif.rows[0].title,
+                                message: invNotif.rows[0].message,
+                                type: invNotif.rows[0].type,
+                                project: project.id,
+                                isRead: false,
+                                createdAt: invNotif.rows[0].created_at,
+                            });
+                        }
+                    }
+                }
+            }
+
+            if (io) {
+                io.to(`user:${invitedLeaderUser.id}`).emit("collabx_projects_updated", { projectId: project.id });
+                io.to(`user:${invitedLeaderUser.id}`).emit("collabx_team_updated", { projectId: project.id });
+                for (const m of invitedMembers) {
+                    io.to(`user:${m.id}`).emit("collabx_projects_updated", { projectId: project.id });
+                    io.to(`user:${m.id}`).emit("collabx_team_updated", { projectId: project.id });
+                }
+            }
+        }
+
         invalidateAllCaches();
 
         return res.status(201).json({
             success: true,
             message: mentorInvitation
                 ? "Project created and mentor invitation sent! The mentor will be assigned once they accept."
-                : "Project created successfully",
+                : effectiveRole === "mentor"
+                    ? `Project "${project.title}" created! Invitations sent to ${invitedLeaderUser.name} (Team Leader)${invitedMembers.length > 0 ? ` and ${invitedMembers.length} member(s)` : ""}. Students join once they accept.`
+                    : "Project created successfully",
             mentorInvitation,
-            project: formatProject(project, addedMembers, {
-                id: req.user.id,
-                _id: req.user.id,
-                name: req.user.name,
-                email: req.user.email,
-            }),
+            ...(effectiveRole === "mentor"
+                ? {
+                      inviteSummary: {
+                          dispatchedCount: inviteRecipientsSummary.length,
+                          recipients: inviteRecipientsSummary,
+                      },
+                  }
+                : {}),
+            project: formatProject(project, addedMembers, ownerInfo),
         });
     } catch (error) {
         next(error);
@@ -647,7 +982,7 @@ export const updateProject = async (req, res, next) => {
         invalidateAllCaches();
 
         if (existingProject.is_on_leaderboard) {
-            const io = req.app.get("io");
+            const io = req.app?.get("io");
             if (io) {
                 if (!qualifiesForLeaderboard) {
                     // Temporarily hide from public leaderboard
@@ -708,7 +1043,7 @@ export const deleteProject = async (req, res, next) => {
             });
         }
 
-        const io = req.app.get("io");
+        const io = req.app?.get("io");
         const result = await purgeProjectAndDependents({
             projectId,
             user: req.user,

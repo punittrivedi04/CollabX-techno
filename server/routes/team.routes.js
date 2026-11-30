@@ -17,7 +17,7 @@ import {
 
 import protect from "../middleware/auth.middleware.js";
 import { blockDirectorMutations } from "../middleware/directorGuard.js";
-import { requireProjectLeader, requireProjectMember } from "../middleware/ownershipGuard.js";
+import { requireProjectLeader, requireProjectMember, requireProjectMentorOrLeader } from "../middleware/ownershipGuard.js";
 
 const router = express.Router();
 
@@ -32,14 +32,14 @@ router.patch("/invitations/:invitationId/reject", rejectInvitation);
 
 // Project team
 router.get("/:projectId", requireProjectMember("projectId"), getProjectTeam);
-router.post("/:projectId/invitations", requireProjectLeader("projectId"), sendInvitation);
-router.post("/:projectId/invitations/:invitationId/resend", requireProjectLeader("projectId"), resendInvitation);
+router.post("/:projectId/invitations", requireProjectMentorOrLeader("projectId"), sendInvitation);
+router.post("/:projectId/invitations/:invitationId/resend", requireProjectMentorOrLeader("projectId"), resendInvitation);
 router.delete("/:projectId/invitations/:invitationId", cancelInvitation);
 
 // Membership management
 router.delete("/:projectId/members/:memberId", requireProjectLeader("projectId"), removeTeamMember);
 router.delete("/:projectId/mentor", requireProjectLeader("projectId"), removeProjectMentor);
 router.post("/:projectId/leave", leaveProject);
-router.patch("/:projectId/transfer-ownership", requireProjectLeader("projectId"), transferOwnership);
+router.patch("/:projectId/transfer-ownership", requireProjectMentorOrLeader("projectId"), transferOwnership);
 
 export default router;

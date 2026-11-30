@@ -25,6 +25,7 @@ import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { getSocket } from "../services/socket";
 import SearchableSelect from "../components/portal/SearchableSelect";
+import PendingInvitationsBanner from "../components/portal/PendingInvitationsBanner";
 import { formatLocalDate, parseTimestamp } from "../utils/formatTime";
 
 const getError = (error) =>
@@ -81,7 +82,51 @@ export default function Team() {
   const owner = team?.owner || selectedProject?.owner;
   const members = team?.members || [];
 
-  const pendingMentorInvitation = pendingInvitations.find(
+  const activeRosterIds = new Set(
+    [getId(owner), ...(Array.isArray(members) ? members.map((m) => getId(m)) : [])]
+      .filter(Boolean)
+      .map((id) => String(id)),
+  );
+  const activeRosterEmails = new Set(
+    [owner?.email, ...(Array.isArray(members) ? members.map((m) => m?.email) : [])]
+      .filter(Boolean)
+      .map((em) => String(em).trim().toLowerCase()),
+  );
+
+  const visiblePendingInvitations = (
+    Array.isArray(pendingInvitations) ? pendingInvitations : []
+  ).filter((inv) => {
+    const roleLower = String(inv?.role || "member").trim().toLowerCase();
+    const recId = getId(inv?.recipient);
+    const recEmail = String(
+      inv?.recipient?.email || inv?.recipientEmail || "",
+    )
+      .trim()
+      .toLowerCase();
+
+    if (roleLower === "mentor") {
+      const mentorIdVal = getId(team?.mentor);
+      const mentorEmailVal = String(team?.mentor?.email || "")
+        .trim()
+        .toLowerCase();
+      if (mentorIdVal && recId && String(recId) === String(mentorIdVal)) {
+        return false;
+      }
+      if (mentorEmailVal && recEmail && recEmail === mentorEmailVal) {
+        return false;
+      }
+      return true;
+    }
+
+    if (recId && activeRosterIds.has(String(recId))) return false;
+    if (recEmail && activeRosterEmails.has(recEmail)) return false;
+    if ((roleLower === "leader" || roleLower === "lead") && getId(owner)) {
+      return false;
+    }
+    return true;
+  });
+
+  const pendingMentorInvitation = visiblePendingInvitations.find(
     (inv) =>
       String(inv.role || "").toLowerCase() === "mentor" &&
       inv.status === "Pending",
@@ -692,6 +737,28 @@ export default function Team() {
         </div>
       )}
 
+      {/* Pending In-Portal Invitations for Student */}
+      <PendingInvitationsBanner
+        onAccepted={async (inv, payload) => {
+          setError("");
+          setSuccess(
+            payload?.message ||
+              `Joined "${inv.project?.title || "project"}" successfully!`,
+          );
+          const joinedId = payload?.projectId || inv.project?.id;
+          await loadProjects();
+          if (joinedId) {
+            setSelectedProjectId(String(joinedId));
+          }
+          await loadTeam();
+        }}
+        onRejected={(_inv, payload) => {
+          setError("");
+          setSuccess(payload?.message || "Invitation declined.");
+        }}
+        onError={(msg) => setError(msg)}
+      />
+
       {/* Select Project Bento Card */}
       <div className="rounded-[28px] border border-[#D4DFD7] dark:border-[#1F2C26] bg-[#FAFBF9] dark:bg-[#111815] p-6 shadow-2xs">
         <div className="mb-3 flex items-center gap-2.5">
@@ -999,12 +1066,12 @@ export default function Team() {
                 Pending Invitations
               </h2>
 
-              {pendingInvitations.length === 0 ? (
+              {visiblePendingInvitations.length === 0 ? (
                 <div className="rounded-[24px] border border-dashed border-[#C5D4CA] dark:border-[#2A3B32] bg-[#FAFBF9] dark:bg-[#111815] p-6 text-sm text-[#5C6B66] dark:text-[#94A89D]">
                   No pending invitations.
                 </div>
               ) : (
-                pendingInvitations.map((invitation) => {
+                visiblePendingInvitations.map((invitation) => {
                   const { isExpired, label: expireLabel } = getExpirationInfo(invitation);
                   const isMentorInvite = String(invitation.role || "").toLowerCase() === "mentor";
 

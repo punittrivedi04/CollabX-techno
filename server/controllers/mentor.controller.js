@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import pool from "../config/db.js";
 import {
     safeUser,
@@ -10,6 +11,8 @@ import {
 import { readCache, invalidateAllCaches } from "../utils/microCache.js";
 import logActivity, { NON_AUTH_ACTIVITY_PREDICATE } from "../utils/activityLogger.js";
 import { sendAnnouncementEmail } from "../utils/sendEmail.js";
+import { extractTargetLeaderId, reassignProjectTeamLeader } from "../utils/teamLeader.js";
+import { buildInvitationUrl, createAndSendStudentInvitation, filterPendingStudentInvites } from "../utils/inviteHelper.js";
 
 const VALID_TASK_STATUSES = ["Todo", "In Progress", "In Review", "Completed"];
 const VALID_PRIORITIES = ["Low", "Medium", "High"];
@@ -585,6 +588,58 @@ export const getMentorStudents = async (req, res, next) => {
 };
 
 // ==========================================
+// 2b. GET /api/mentor/eligible-students
+// ==========================================
+export const getMentorEligibleStudents = async (req, res, next) => {
+    try {
+        const mentorId = req.user.id;
+        const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 100) : "";
+
+        const cacheKey = `mentor:eligible_students:u:${mentorId}:q:${search}`;
+        const students = await readCache.getOrSet(cacheKey, async () => {
+            const conditions = [
+                "u.is_active = TRUE",
+                "COALESCE(u.is_verified, TRUE) = TRUE",
+                "LOWER(COALESCE(u.role, 'student')) = 'student'",
+            ];
+            const params = [mentorId];
+
+            if (search) {
+                params.push(`%${escapeLikePattern(search)}%`);
+                const idx = params.length;
+                conditions.push(
+                    `(u.name ILIKE $${idx} ESCAPE '\\' OR u.email ILIKE $${idx} ESCAPE '\\' OR COALESCE(u.roll_no, '') ILIKE $${idx} ESCAPE '\\')`
+                );
+            }
+
+            const { rows } = await pool.query(
+                `SELECT u.id, u.name, u.email, u.roll_no, u.role, u.mentor_id,
+                        (u.mentor_id = $1) AS is_assigned_to_me
+                 FROM users u
+                 WHERE ${conditions.join(" AND ")}
+                 ORDER BY (u.mentor_id = $1) DESC, u.name ASC
+                 LIMIT 500;`,
+                params
+            );
+
+            return rows.map((u) => ({
+                ...safeUser(u),
+                isAssignedToMe: Boolean(u.is_assigned_to_me),
+            }));
+        });
+
+        return res.status(200).json({
+            success: true,
+            count: students.length,
+            students,
+            data: students,
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+// ==========================================
 // 3. GET /api/mentor/students/:id
 // ==========================================
 export const getMentorStudentById = async (req, res, next) => {
@@ -895,7 +950,7 @@ export const getMentorTeamById = async (req, res, next) => {
 
         const cacheKey = `mentor:team:u:${mentorId}:pid:${projectId}`;
         const detail = await readCache.getOrSet(cacheKey, async () => {
-            const [membersRes, tasksRes, activitiesRes] = await Promise.all([
+            const [membersRes, tasksRes, activitiesRes, invitesRes] = await Promise.all([
                 pool.query(
                     `SELECT pm.role, u.id, u.name, u.email, u.roll_no, u.phone, u.is_active
                      FROM project_members pm
@@ -929,7 +984,60 @@ export const getMentorTeamById = async (req, res, next) => {
                      LIMIT 30;`,
                     [projectId]
                 ),
+                pool.query(
+                    `SELECT i.id, i.project_id, i.recipient_id, i.recipient_email, i.role, i.status, i.token, i.expires_at, i.created_at,
+                            r.name AS recipient_name, r.email AS recipient_user_email, r.roll_no AS recipient_roll_no
+                     FROM invitations i
+                     LEFT JOIN users r ON r.id = i.recipient_id
+                     WHERE i.project_id = $1
+                       AND i.status IN ('Pending', 'Expired')
+                       AND LOWER(COALESCE(i.role, 'member')) != 'mentor'
+                     ORDER BY i.created_at DESC, i.id DESC;`,
+                    [projectId]
+                ),
             ]);
+
+            const filteredInviteRows = filterPendingStudentInvites(invitesRes.rows, {
+                projectOwnerId: project.owner_id,
+                projectOwnerEmail: project.owner_email,
+                activeMembers: membersRes.rows,
+            });
+
+            const pendingInvitations = await Promise.all(
+                filteredInviteRows.map(async (inv) => {
+                    let token = inv.token;
+                    if (!token) {
+                        token = crypto.randomBytes(32).toString("hex");
+                        await pool.query("UPDATE invitations SET token = $1 WHERE id = $2;", [token, inv.id]).catch(() => {});
+                    }
+                    const expiresAt = inv.expires_at || new Date(new Date(inv.created_at).getTime() + 48 * 60 * 60 * 1000).toISOString();
+                    const isExpired = inv.status === "Expired" || (expiresAt && new Date(expiresAt) <= new Date());
+                    const effectiveStatus = isExpired ? "Expired" : (inv.status || "Pending");
+                    if (isExpired && inv.status === "Pending") {
+                        pool.query("UPDATE invitations SET status = 'Expired' WHERE id = $1;", [inv.id]).catch(() => {});
+                    }
+
+                    return {
+                        id: inv.id,
+                        _id: inv.id,
+                        projectId,
+                        recipientEmail: inv.recipient_email,
+                        recipient: {
+                            id: inv.recipient_id || null,
+                            _id: inv.recipient_id || null,
+                            name: inv.recipient_name || inv.recipient_email,
+                            email: inv.recipient_user_email || inv.recipient_email,
+                            roll_no: inv.recipient_roll_no || "",
+                        },
+                        role: String(inv.role || "member").trim().toLowerCase(),
+                        status: effectiveStatus,
+                        isExpired,
+                        invitationUrl: token ? buildInvitationUrl(req, token) : undefined,
+                        expiresAt,
+                        createdAt: inv.created_at,
+                    };
+                })
+            );
 
             const teamLeader = project.owner_id
                 ? {
@@ -1004,6 +1112,7 @@ export const getMentorTeamById = async (req, res, next) => {
                 project: team,
                 members,
                 teamLeader,
+                pendingInvitations,
                 resources,
                 tasks: formattedTasks,
                 recentActivities: activitiesRes.rows.map(formatActivityRow),
@@ -1171,13 +1280,247 @@ export const submitMentorProjectReview = async (req, res, next) => {
 
 // ==========================================
 // 6. PATCH /api/mentor/teams/:projectId/leader
-// Blocked: Only the current Team Leader or Admin can switch leadership
+// Assigned Faculty Mentor can reassign Team Leader among students on their team
 // ==========================================
 export const switchTeamLeader = async (req, res, next) => {
-    return res.status(403).json({
-        success: false,
-        message: "Forbidden. Mentors cannot switch or transfer team leadership. Only the current Team Leader or an Administrator can transfer leadership.",
-    });
+    try {
+        const projectId = parsePositiveInt(req.params.projectId);
+        const targetUserId = extractTargetLeaderId(req.body);
+
+        if (!projectId || !targetUserId) {
+            return res.status(400).json({
+                success: false,
+                message: "Valid projectId and target student ID (newLeaderId) are required.",
+            });
+        }
+
+        const result = await reassignProjectTeamLeader({
+            projectId,
+            targetUserId,
+            actor: req.user,
+            io: req.app?.get("io"),
+            req,
+            requireAssignedMentorOnly: true,
+        });
+
+        if (!result.success) {
+            return res.status(result.status || 400).json({
+                success: false,
+                message: result.message,
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: result.message,
+            project: result.project,
+            teamLeader: result.teamLeader,
+            previousLeaderId: result.previousLeaderId,
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+// ==========================================
+// 6c. POST /api/mentor/teams/:projectId/invitations
+// Assigned Faculty Mentor invites a student to join their mentored project
+// ==========================================
+export const inviteMentorTeamStudent = async (req, res, next) => {
+    try {
+        const mentorId = req.user.id;
+        const projectId = parsePositiveInt(req.params.projectId);
+        const { studentId, userId, role: requestedRole } = pickAllowedFields(req.body, [
+            "studentId",
+            "userId",
+            "role",
+        ]);
+
+        const normalizedReqRole = String(requestedRole || "member").trim().toLowerCase();
+        const inviteRole =
+            normalizedReqRole === "leader" || normalizedReqRole === "lead" ? "leader" : "member";
+
+        if (!projectId) {
+            return res.status(400).json({ success: false, message: "Valid projectId is required" });
+        }
+
+        const parsedStudentId = parsePositiveInt(studentId ?? userId);
+        if (!parsedStudentId) {
+            return res.status(400).json({
+                success: false,
+                message: "Please select an existing, verified student registered on CollabX.",
+            });
+        }
+
+        const projRes = await pool.query(
+            "SELECT id, title, owner_id, mentor_id, status FROM projects WHERE id = $1 AND (status IS NULL OR LOWER(TRIM(status)) != 'archived');",
+            [projectId]
+        );
+        if (projRes.rows.length === 0) {
+            return res.status(404).json({ success: false, message: "Team/Project not found" });
+        }
+
+        const project = projRes.rows[0];
+        if (Number(project.mentor_id) !== Number(mentorId)) {
+            return res.status(403).json({
+                success: false,
+                message: "Forbidden. You can only invite students to projects assigned to you.",
+            });
+        }
+
+        const uRes = await pool.query(
+            "SELECT id, name, email, roll_no, role, is_active, is_verified FROM users WHERE id = $1 LIMIT 1;",
+            [parsedStudentId]
+        );
+        const targetUser = uRes.rows[0] || null;
+        if (!targetUser) {
+            return res.status(404).json({ success: false, message: "Selected student not found" });
+        }
+        if (
+            !targetUser.is_active ||
+            targetUser.is_verified === false ||
+            String(targetUser.role || "student").toLowerCase().trim() !== "student"
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Only active, verified student accounts registered on CollabX can be invited.",
+            });
+        }
+
+        const cleanEmail = String(targetUser.email || "").trim().toLowerCase();
+        if (!cleanEmail) {
+            return res.status(400).json({
+                success: false,
+                message: "Selected student does not have a valid registered email address.",
+            });
+        }
+
+        if (Number(targetUser.id) === Number(project.owner_id)) {
+            return res.status(400).json({
+                success: false,
+                message: `${targetUser.name} is already the Team Leader of this project.`,
+            });
+        }
+        const memberCheck = await pool.query(
+            "SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2 LIMIT 1;",
+            [projectId, targetUser.id]
+        );
+        if (memberCheck.rows.length > 0) {
+            return res.status(400).json({
+                success: false,
+                message: `${targetUser.name} is already a member of this team.`,
+            });
+        }
+
+        const existingActive = await pool.query(
+            `SELECT id, status, expires_at
+             FROM invitations
+             WHERE project_id = $1
+               AND (recipient_id = $2 OR LOWER(recipient_email) = LOWER($3))
+               AND status = 'Pending'
+               AND (expires_at IS NULL OR expires_at > NOW())
+               AND ($4::boolean = FALSE OR LOWER(COALESCE(role, 'member')) NOT IN ('leader', 'lead'))
+             LIMIT 1;`,
+            [projectId, targetUser.id, cleanEmail, Boolean(project.owner_id && inviteRole !== "leader")]
+        );
+        if (existingActive.rows.length > 0) {
+            return res.status(400).json({
+                success: false,
+                message: "An active invitation is already pending for this student (valid for 48 hours). You can copy or re-send it from Team Members.",
+            });
+        }
+
+        if (inviteRole === "leader") {
+            if (project.owner_id) {
+                return res.status(400).json({
+                    success: false,
+                    message: "This project already has an active Team Leader. Use Change Team Leader to reassign leadership.",
+                });
+            }
+            const existingPendingLeader = await pool.query(
+                `SELECT id
+                 FROM invitations
+                 WHERE project_id = $1
+                   AND LOWER(COALESCE(role, 'member')) IN ('leader', 'lead')
+                   AND status = 'Pending'
+                   AND (expires_at IS NULL OR expires_at > NOW())
+                 LIMIT 1;`,
+                [projectId]
+            );
+            if (existingPendingLeader.rows.length > 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: "A Team Leader invitation is already pending on this project. Cancel it first before inviting another Team Leader.",
+                });
+            }
+        }
+
+        const inviteResult = await createAndSendStudentInvitation({
+            req,
+            projectId,
+            projectTitle: project.title,
+            senderId: mentorId,
+            senderName: req.user.name,
+            senderRoleLabel: "Faculty Mentor",
+            recipientEmail: cleanEmail,
+            recipientId: targetUser.id,
+            recipientName: targetUser.name,
+            inviteRole,
+            initialStatus: "Pending",
+        });
+
+        if (!inviteResult?.invitation) {
+            return res.status(500).json({ success: false, message: "Unable to create invitation" });
+        }
+
+        const io = req.app?.get("io");
+        await createNotification({
+            userId: targetUser.id,
+            title: inviteRole === "leader" ? "Team Leader Invitation" : "Team Invitation",
+            message:
+                inviteRole === "leader"
+                    ? `Faculty Mentor ${req.user.name} invited you to lead project "${project.title}" as Team Leader (valid for 48 hours).`
+                    : `Faculty Mentor ${req.user.name} invited you to join project "${project.title}" (valid for 48 hours).`,
+            type: "invitation",
+            io,
+        });
+
+        await logActivity({
+            projectId,
+            userId: mentorId,
+            action: inviteRole === "leader" ? "TEAM_LEADER_INVITED" : "MEMBER_INVITED",
+            description: `Mentor ${req.user.name} sent a ${inviteRole === "leader" ? "Team Leader" : "squad"} invitation to ${cleanEmail} for "${project.title}" (valid for 48 hours)`,
+            entityType: "Invitation",
+            entityId: inviteResult.invitation.id,
+        });
+
+        invalidateAllCaches();
+
+        return res.status(201).json({
+            success: true,
+            message: `Invitation email and notification sent to ${targetUser.name} (valid for 48 hours).`,
+            invitation: {
+                id: inviteResult.invitation.id,
+                _id: inviteResult.invitation.id,
+                projectId,
+                recipientEmail: inviteResult.invitation.recipient_email,
+                role: inviteResult.invitation.role,
+                status: inviteResult.invitation.status,
+                expiresAt: inviteResult.invitation.expires_at,
+                isExpired: false,
+                invitationUrl: inviteResult.invitationUrl,
+                emailQueued: Boolean(inviteResult.emailQueued),
+                recipient: {
+                    id: targetUser.id,
+                    name: targetUser.name,
+                    email: targetUser.email,
+                    roll_no: targetUser.roll_no || "",
+                },
+            },
+        });
+    } catch (error) {
+        next(error);
+    }
 };
 
 // ==========================================

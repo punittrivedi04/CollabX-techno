@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { LoaderCircle, MessageSquare, Send, Shield, Trash2 } from "lucide-react";
+import { LoaderCircle, MessageSquare, MoreHorizontal, Send, Shield, Trash2 } from "lucide-react";
 
 import api from "../../services/api";
 import { getSocket } from "../../services/socket";
@@ -7,6 +7,7 @@ import { useAuth } from "../../context/AuthContext";
 import { isDirectorUser } from "../../utils/roles";
 import { formatDateTime, getErrorMessage, getInitials } from "../../utils/portalHelpers";
 import { ErrorAlert } from "./PortalUI";
+import { ChatDeleteSheet, useChatLongPress } from "./ChatMessageDelete";
 
 export default function EmbeddedProjectChat({ projectId, projectTitle }) {
   const { user } = useAuth();
@@ -16,25 +17,47 @@ export default function EmbeddedProjectChat({ projectId, projectTitle }) {
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [sheetMessage, setSheetMessage] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const messagesListRef = useRef(null);
+
+  const { cancel: cancelLongPress, getTouchHandlers } = useChatLongPress(
+    (msgItem) => setSheetMessage(msgItem),
+    480,
+  );
 
   const isDirector = isDirectorUser(user);
   const currentUserId = String(user?.id || user?._id || "");
 
+  const mountedRef = useRef(true);
+  const activeProjectRef = useRef(projectId);
+  activeProjectRef.current = projectId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadMessages = useCallback(async () => {
-    if (!projectId || isDirector) return;
+    const reqProjectId = projectId;
+    if (!reqProjectId || isDirector) return;
     setLoading(true);
     setError("");
     try {
-      const res = await api.get(`/messages/${projectId}`, {
+      const res = await api.get(`/messages/${reqProjectId}`, {
         params: { channel: "official" },
       });
+      if (!mountedRef.current || activeProjectRef.current !== reqProjectId) return;
       setMessages(res.data.messages || res.data.data || []);
     } catch (err) {
+      if (!mountedRef.current || activeProjectRef.current !== reqProjectId) return;
       setError(getErrorMessage(err, "Unable to load official team chat."));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && activeProjectRef.current === reqProjectId) {
+        setLoading(false);
+      }
     }
   }, [projectId, isDirector]);
 
@@ -68,6 +91,9 @@ export default function EmbeddedProjectChat({ projectId, projectTitle }) {
       if (!targetId) return;
       setMessages((prev) => prev.filter((m) => String(m.id || m._id) !== targetId));
       setConfirmDeleteId((prev) => (String(prev) === targetId ? null : prev));
+      setSheetMessage((prev) =>
+        prev && String(prev.id || prev._id) === targetId ? null : prev,
+      );
     };
 
     socket.on("chat:message:new", handleNew);
@@ -138,6 +164,9 @@ export default function EmbeddedProjectChat({ projectId, projectTitle }) {
       await api.delete(`/messages/${projectId}/messages/${messageId}`);
       setMessages((prev) => prev.filter((m) => String(m.id || m._id) !== String(messageId)));
       setConfirmDeleteId(null);
+      setSheetMessage((prev) =>
+        prev && String(prev.id || prev._id) === String(messageId) ? null : prev,
+      );
     } catch (err) {
       setError(getErrorMessage(err, "Unable to delete message."));
     } finally {
@@ -169,7 +198,11 @@ export default function EmbeddedProjectChat({ projectId, projectTitle }) {
         </div>
       )}
 
-      <div ref={messagesListRef} className="flex-1 space-y-3 overflow-y-auto p-5 scrollbar-thin">
+      <div
+        ref={messagesListRef}
+        onScroll={cancelLongPress}
+        className="flex-1 space-y-3 overflow-y-auto p-5 scrollbar-thin"
+      >
         {loading ? (
           <div className="flex h-full items-center justify-center gap-2 text-sm text-[var(--text-muted)]">
             <LoaderCircle size={18} className="animate-spin text-[#15803D] dark:text-[#A3E635]" />
@@ -201,9 +234,11 @@ export default function EmbeddedProjectChat({ projectId, projectTitle }) {
                   </div>
                 )}
                 <div
-                  className={`max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-2xs ${
+                  {...getTouchHandlers(msg, isMe)}
+                  style={isMe ? { WebkitTouchCallout: "none" } : undefined}
+                  className={`group max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-2xs ${
                     isMe
-                      ? "rounded-br-sm bg-[#141A17] text-white dark:bg-[#1E3A2A] dark:text-slate-100"
+                      ? "select-none sm:select-text rounded-br-sm bg-[#141A17] text-white dark:bg-[#1E3A2A] dark:text-slate-100"
                       : "rounded-bl-sm border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-primary)]"
                   }`}
                 >
@@ -215,43 +250,54 @@ export default function EmbeddedProjectChat({ projectId, projectTitle }) {
                     <div className="flex items-center gap-1.5">
                       <span>{formatDateTime(msg.createdAt || msg.created_at)}</span>
                       {isMe && (
-                        confirmDeleteId === msgId ? (
-                          <div
-                            role="alert"
-                            aria-label="Confirm message deletion"
-                            className="inline-flex items-center gap-1 rounded-full border border-rose-300/40 bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-white shadow-2xs"
-                          >
-                            <span className="opacity-95">Delete?</span>
+                        <>
+                          {confirmDeleteId === msgId ? (
+                            <div
+                              role="alert"
+                              aria-label="Confirm message deletion"
+                              className="hidden items-center gap-1 rounded-full border border-rose-300/40 bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-white shadow-2xs sm:inline-flex"
+                            >
+                              <span className="opacity-95">Delete?</span>
+                              <button
+                                type="button"
+                                disabled={deletingId === msgId}
+                                onClick={() => handleDeleteOwn(msgId)}
+                                aria-label="Confirm delete message"
+                                className="rounded px-1.5 py-0.5 bg-rose-600 text-white transition hover:bg-rose-700 cursor-pointer disabled:opacity-50"
+                              >
+                                {deletingId === msgId ? "..." : "Yes"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingId === msgId}
+                                onClick={() => setConfirmDeleteId(null)}
+                                aria-label="Cancel delete message"
+                                className="rounded px-1.5 py-0.5 text-white/90 transition hover:text-white hover:underline cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
-                              disabled={deletingId === msgId}
-                              onClick={() => handleDeleteOwn(msgId)}
-                              aria-label="Confirm delete message"
-                              className="rounded px-1.5 py-0.5 bg-rose-600 text-white transition hover:bg-rose-700 cursor-pointer disabled:opacity-50"
+                              onClick={() => setConfirmDeleteId(msgId)}
+                              title="Delete message"
+                              aria-label="Delete message"
+                              className="hidden rounded p-0.5 opacity-0 transition hover:text-rose-400 focus:opacity-100 group-hover:opacity-100 cursor-pointer sm:inline-flex"
                             >
-                              {deletingId === msgId ? "..." : "Yes"}
+                              <Trash2 size={11} />
                             </button>
-                            <button
-                              type="button"
-                              disabled={deletingId === msgId}
-                              onClick={() => setConfirmDeleteId(null)}
-                              aria-label="Cancel delete message"
-                              className="rounded px-1.5 py-0.5 text-white/90 transition hover:text-white hover:underline cursor-pointer"
-                            >
-                              No
-                            </button>
-                          </div>
-                        ) : (
+                          )}
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteId(msgId)}
-                            title="Delete message"
-                            aria-label="Delete message"
-                            className="rounded p-0.5 transition hover:text-rose-400 cursor-pointer"
+                            onClick={() => setSheetMessage(msg)}
+                            title="Message options"
+                            aria-label="Message actions"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded-full text-white/80 transition hover:bg-white/15 hover:text-white sm:hidden"
                           >
-                            <Trash2 size={11} />
+                            <MoreHorizontal size={12} />
                           </button>
-                        )
+                        </>
                       )}
                     </div>
                   </div>
@@ -285,6 +331,18 @@ export default function EmbeddedProjectChat({ projectId, projectTitle }) {
           <span>Send</span>
         </button>
       </form>
+
+      <ChatDeleteSheet
+        open={Boolean(sheetMessage)}
+        message={sheetMessage}
+        deleting={Boolean(
+          sheetMessage && deletingId === String(sheetMessage.id || sheetMessage._id || ""),
+        )}
+        onConfirm={() =>
+          sheetMessage && handleDeleteOwn(String(sheetMessage.id || sheetMessage._id || ""))
+        }
+        onClose={() => setSheetMessage(null)}
+      />
     </div>
   );
 }

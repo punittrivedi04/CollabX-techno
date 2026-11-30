@@ -159,6 +159,7 @@ export default function Notifications() {
   }, []);
 
   const handleInvitation = async (invitationId, action) => {
+    if (busyId || !invitationId) return;
     const currentScrollY = window.scrollY || document.documentElement.scrollTop || 0;
     setBusyId(invitationId);
     setError("");
@@ -170,6 +171,8 @@ export default function Notifications() {
       );
 
       setSuccess(response.data.message);
+      window.dispatchEvent(new CustomEvent("collabx_projects_updated"));
+      window.dispatchEvent(new CustomEvent("collabx_team_updated"));
       await loadData(true);
     } catch (err) {
       setError(getError(err));
@@ -406,7 +409,7 @@ export default function Notifications() {
       {/* Team Invitations */}
       <section className="space-y-3">
         <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#bce784] text-[#141A18]">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#2E8B63] text-white">
             <Users size={16} />
           </span>
           <h2 className="text-lg font-extrabold text-[#141A18] dark:text-slate-100">

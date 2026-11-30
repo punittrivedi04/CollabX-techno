@@ -2838,13 +2838,16 @@ export const addAdminTeamMember = async (req, res, next) => {
             [projectId, targetUserId, String(role || "member").toLowerCase().trim()]
         );
 
-        // Mark any pending invitations for this project and user as accepted
+        // Mark any pending/expired student invitations for this project and user as accepted
         await pool.query(
             `UPDATE invitations
-             SET status = 'Accepted', updated_at = NOW()
-             WHERE project_id = $1 AND (recipient_id = $2 OR recipient_email = $3) AND status = 'Pending';`,
+             SET status = 'Accepted', recipient_id = COALESCE(recipient_id, $2)
+             WHERE project_id = $1
+               AND status IN ('Pending', 'Expired')
+               AND LOWER(COALESCE(role, 'member')) != 'mentor'
+               AND (recipient_id = $2 OR LOWER(recipient_email) = LOWER($3));`,
             [projectId, targetUserId, targetUser.email]
-        ).catch(() => {});
+        );
 
         // Notification to newly added member
         await createNotification({

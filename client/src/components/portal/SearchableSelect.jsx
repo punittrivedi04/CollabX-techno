@@ -142,7 +142,7 @@ export default function SearchableSelect({
       </div>
 
       {open && (
-        <div className="absolute left-0 right-0 z-50 mt-2 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl">
+        <div className="absolute left-0 right-0 z-[80] mt-2 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl">
           <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-2.5">
             <div className="relative">
               <Search
@@ -169,7 +169,7 @@ export default function SearchableSelect({
             </div>
           </div>
 
-          <div className="max-h-60 overflow-y-auto p-1.5 scrollbar-thin">
+          <div className="max-h-64 overflow-y-auto p-1.5 scrollbar-thin">
             {allowEmpty && (
               <button
                 type="button"

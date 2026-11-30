@@ -10,6 +10,7 @@ export function Modal({
   children,
   footer,
   size = "max-w-lg",
+  allowOverflow = false,
 }) {
   useEffect(() => {
     if (!open) return undefined;
@@ -38,7 +39,9 @@ export function Modal({
       }}
     >
       <div
-        className={`my-auto flex max-h-[90vh] w-full ${size} flex-col overflow-hidden rounded-[26px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl`}
+        className={`my-auto flex w-full ${size} flex-col rounded-[26px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl ${
+          allowOverflow ? "overflow-visible" : "max-h-[90vh] overflow-hidden"
+        }`}
       >
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-6 py-5">
           <div className="min-w-0">
@@ -63,12 +66,18 @@ export function Modal({
           )}
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-thin">
+        <div
+          className={`px-6 py-5 ${
+            allowOverflow
+              ? "overflow-visible"
+              : "min-h-0 flex-1 overflow-y-auto scrollbar-thin"
+          }`}
+        >
           {children}
         </div>
 
         {footer && (
-          <div className="flex shrink-0 flex-col-reverse gap-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-6 py-4 sm:flex-row sm:justify-end">
+          <div className="flex shrink-0 flex-col-reverse gap-2.5 rounded-b-[26px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-6 py-4 sm:flex-row sm:justify-end">
             {footer}
           </div>
         )}

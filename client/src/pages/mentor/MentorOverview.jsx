@@ -10,6 +10,7 @@ import {
   Clock3,
   Crown,
   FolderKanban,
+  FolderPlus,
   GraduationCap,
   Megaphone,
   Plus,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 
 import api from "../../services/api";
+import MentorCreateProjectModal from "../../components/portal/MentorCreateProjectModal";
 import {
   calculateProjectProgress,
   formatDate,
@@ -57,6 +59,7 @@ export default function MentorOverview() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [showCreateProject, setShowCreateProject] = useState(false);
 
   const load = useCallback(async (bg = false) => {
     if (bg) setRefreshing(true);
@@ -180,6 +183,14 @@ export default function MentorOverview() {
         </div>
 
         <div className="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+          <button
+            type="button"
+            onClick={() => setShowCreateProject(true)}
+            className={`${portalPrimaryBtnClass} w-full justify-center rounded-xl dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200 sm:w-auto`}
+          >
+            <FolderPlus size={15} strokeWidth={2} />
+            <span>Create Project</span>
+          </button>
           <Link
             to="/mentor/tasks?action=assign"
             className={`${portalPrimaryBtnClass} w-full justify-center rounded-xl dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200 sm:w-auto`}
@@ -561,6 +572,18 @@ export default function MentorOverview() {
           </SectionCard>
         </>
       )}
+
+      <MentorCreateProjectModal
+        open={showCreateProject}
+        onClose={() => setShowCreateProject(false)}
+        onCreated={(createdProject, message) => {
+          setSuccess(
+            message ||
+              `Project "${createdProject?.title || "New Project"}" created and Team Leader assigned.`,
+          );
+          load(true);
+        }}
+      />
     </div>
   );
 }

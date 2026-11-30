@@ -31,6 +31,7 @@ import {
 import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import ErrorBoundary from "../components/ErrorBoundary";
+import PendingInvitationsBanner from "../components/portal/PendingInvitationsBanner";
 import SearchableSelect from "../components/portal/SearchableSelect";
 import { isValidHttpUrl } from "../utils/portalHelpers";
 
@@ -142,6 +143,7 @@ export default function Projects() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [successNotice, setSuccessNotice] = useState("");
 
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -763,6 +765,32 @@ export default function Projects() {
             </button>
           </div>
         )}
+
+        {successNotice && (
+          <div className="flex items-start gap-3 rounded-2xl border border-[#2E8B63]/30 dark:border-[#22C55E]/40 bg-[#E3F3EB] dark:bg-[#13291E] p-4 text-sm font-semibold text-[#1E6B4B] dark:text-[#6EE7B7]">
+            <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
+            <span className="flex-1">{successNotice}</span>
+            <button onClick={() => setSuccessNotice("")} aria-label="Dismiss notice">
+              <X size={17} />
+            </button>
+          </div>
+        )}
+
+        <PendingInvitationsBanner
+          onAccepted={(inv, payload) => {
+            setError("");
+            setSuccessNotice(
+              payload?.message ||
+                `Joined "${inv.project?.title || "project"}" successfully!`,
+            );
+            setRefreshKey((k) => k + 1);
+          }}
+          onRejected={(_inv, payload) => {
+            setError("");
+            setSuccessNotice(payload?.message || "Invitation declined.");
+          }}
+          onError={(msg) => setError(msg)}
+        />
 
         {/* Calm Bento Stat Cards (Accurate Counts) */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

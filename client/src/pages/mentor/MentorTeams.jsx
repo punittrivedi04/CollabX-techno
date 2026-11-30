@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  ArrowRightLeft,
   ArrowUpRight,
   Award,
   CalendarClock,
   Check,
   Crown,
   FolderKanban,
+  FolderPlus,
   RefreshCw,
   Search,
   Users,
@@ -14,6 +16,8 @@ import {
 } from "lucide-react";
 
 import api from "../../services/api";
+import MentorCreateProjectModal from "../../components/portal/MentorCreateProjectModal";
+import MentorChangeLeaderModal from "../../components/portal/MentorChangeLeaderModal";
 import {
   calculateProjectProgress,
   formatDate,
@@ -50,6 +54,8 @@ export default function MentorTeams() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [search, setSearch] = useState("");
+  const [showCreateProject, setShowCreateProject] = useState(false);
+  const [leaderModalTeam, setLeaderModalTeam] = useState(null);
 
   const filteredTeams = teams.filter((t) => {
     const q = search.trim().toLowerCase();
@@ -202,19 +208,30 @@ export default function MentorTeams() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={load}
-          disabled={loading}
-          className={`${portalSecondaryBtnClass} w-full justify-center rounded-xl border-black/15 bg-white text-neutral-900 hover:border-black/35 hover:bg-neutral-50 dark:!border-white/15 dark:!bg-[#08080A] dark:!text-white dark:hover:!bg-[#141418] sm:w-auto`}
-        >
-          <RefreshCw
-            size={15}
-            strokeWidth={1.85}
-            className={loading ? "animate-spin" : ""}
-          />
-          <span>Refresh</span>
-        </button>
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+          <button
+            type="button"
+            onClick={() => setShowCreateProject(true)}
+            className={`${portalPrimaryBtnClass} w-full justify-center rounded-xl dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200 sm:w-auto`}
+          >
+            <FolderPlus size={15} strokeWidth={2} />
+            <span>Create Project</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={load}
+            disabled={loading}
+            className={`${portalSecondaryBtnClass} w-full justify-center rounded-xl border-black/15 bg-white text-neutral-900 hover:border-black/35 hover:bg-neutral-50 dark:!border-white/15 dark:!bg-[#08080A] dark:!text-white dark:hover:!bg-[#141418] sm:w-auto`}
+          >
+            <RefreshCw
+              size={15}
+              strokeWidth={1.85}
+              className={loading ? "animate-spin" : ""}
+            />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       <ErrorAlert message={error} onDismiss={() => setError("")} />
@@ -299,7 +316,17 @@ export default function MentorTeams() {
           <EmptyState
             icon={FolderKanban}
             title="No teams assigned yet"
-            description="Teams assigned to you by an administrator or accepted via student mentor invitations will appear here."
+            description="Create a new project with a student Team Leader, or accept pending student mentor invitations."
+            action={
+              <button
+                type="button"
+                onClick={() => setShowCreateProject(true)}
+                className={`${portalPrimaryBtnClass} justify-center rounded-xl dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200`}
+              >
+                <FolderPlus size={15} strokeWidth={2} />
+                <span>Create Project</span>
+              </button>
+            }
           />
         </div>
       ) : (
@@ -351,16 +378,18 @@ export default function MentorTeams() {
           ) : (
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
               {filteredTeams.map((t) => (
-                <Link
+                <div
                   key={t.id}
-                  to={`/mentor/teams/${t.id}`}
                   className="group flex flex-col justify-between rounded-2xl border border-black/12 bg-white p-5 shadow-2xs transition hover:border-black/35 dark:border-white/12 dark:bg-[#08080A] dark:hover:border-white/35"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
-                      <h2 className="line-clamp-1 text-base font-extrabold text-neutral-950 group-hover:underline dark:text-white">
+                      <Link
+                        to={`/mentor/teams/${t.id}`}
+                        className="line-clamp-1 text-base font-extrabold text-[#0F172A] hover:underline dark:text-white"
+                      >
                         {t.title}
-                      </h2>
+                      </Link>
                       <NeutralBadge>{resolveProjectStatus(t)}</NeutralBadge>
                     </div>
 
@@ -376,8 +405,8 @@ export default function MentorTeams() {
                           <Crown size={13} strokeWidth={1.85} />
                           <span>Team Leader</span>
                         </span>
-                        <span className="truncate font-bold text-neutral-950 dark:text-white">
-                          {t.teamLeader?.name || "—"}
+                        <span className="truncate font-bold text-[#0F172A] dark:text-white">
+                          {t.teamLeader?.name || "Pending Acceptance"}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
@@ -385,7 +414,7 @@ export default function MentorTeams() {
                           <Users size={13} strokeWidth={1.85} />
                           <span>Roster</span>
                         </span>
-                        <span className="font-bold tabular-nums text-neutral-950 dark:text-white">
+                        <span className="font-bold tabular-nums text-[#0F172A] dark:text-white">
                           {t.memberCount ?? 0} student(s)
                         </span>
                       </div>
@@ -394,7 +423,7 @@ export default function MentorTeams() {
                           <CalendarClock size={13} strokeWidth={1.85} />
                           <span>Deadline</span>
                         </span>
-                        <span className="font-bold tabular-nums text-neutral-950 dark:text-white">
+                        <span className="font-bold tabular-nums text-[#0F172A] dark:text-white">
                           {formatDate(t.deadline)}
                         </span>
                       </div>
@@ -413,16 +442,54 @@ export default function MentorTeams() {
                     </div>
                   </div>
 
-                  <div className="mt-4 flex items-center justify-between border-t border-black/10 pt-3 text-xs font-bold text-neutral-900 dark:border-white/10 dark:text-white">
-                    <span>Manage Team &amp; Details</span>
-                    <ArrowUpRight size={15} strokeWidth={1.85} />
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-black/10 pt-3 text-xs font-bold dark:border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => setLeaderModalTeam(t)}
+                      className={`${portalSecondaryBtnClass} rounded-xl border-black/15 bg-white px-3 py-1.5 text-[11px] text-neutral-900 hover:border-black/35 hover:bg-neutral-50 dark:!border-white/15 dark:!bg-[#08080A] dark:!text-white dark:hover:!bg-[#141418]`}
+                    >
+                      <ArrowRightLeft size={12} strokeWidth={1.9} />
+                      <span>Change Leader</span>
+                    </button>
+
+                    <Link
+                      to={`/mentor/teams/${t.id}`}
+                      className="inline-flex items-center gap-1 text-[#0F172A] hover:underline dark:text-white"
+                    >
+                      <span>Manage Team &amp; Details</span>
+                      <ArrowUpRight size={15} strokeWidth={1.85} />
+                    </Link>
                   </div>
-                </Link>
+                </div>
               ))}
             </div>
           )}
         </div>
       )}
+
+      <MentorCreateProjectModal
+        open={showCreateProject}
+        onClose={() => setShowCreateProject(false)}
+        onCreated={(createdProject, message) => {
+          setSuccess(
+            message ||
+              `Project "${createdProject?.title || "New Project"}" created and Team Leader assigned.`,
+          );
+          load();
+        }}
+      />
+
+      <MentorChangeLeaderModal
+        open={Boolean(leaderModalTeam)}
+        onClose={() => setLeaderModalTeam(null)}
+        project={leaderModalTeam}
+        onSuccess={(payload) => {
+          setSuccess(
+            payload?.message || "Team Leader reassigned successfully.",
+          );
+          load();
+        }}
+      />
     </div>
   );
 }

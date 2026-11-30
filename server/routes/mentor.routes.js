@@ -3,10 +3,12 @@ import protect, { authorize } from "../middleware/auth.middleware.js";
 import {
     getMentorOverview,
     getMentorStudents,
+    getMentorEligibleStudents,
     getMentorStudentById,
     getMentorTeams,
     getMentorTeamById,
     switchTeamLeader,
+    inviteMentorTeamStudent,
     submitMentorProjectReview,
     createMentorTask,
     reviewMentorTask,
@@ -25,7 +27,8 @@ router.use(protect, authorize("mentor"));
 // Overview
 router.get("/overview", getMentorOverview);
 
-// Assigned Students
+// Assigned Students & Eligible Student Directory
+router.get("/eligible-students", getMentorEligibleStudents);
 router.get("/students", getMentorStudents);
 router.get("/students/:id", getMentorStudentById);
 
@@ -33,6 +36,7 @@ router.get("/students/:id", getMentorStudentById);
 router.get("/teams", getMentorTeams);
 router.get("/teams/:projectId", getMentorTeamById);
 router.patch("/teams/:projectId/leader", switchTeamLeader);
+router.post("/teams/:projectId/invitations", inviteMentorTeamStudent);
 router.post("/teams/:projectId/review", submitMentorProjectReview);
 
 // Tasks assignment & review
