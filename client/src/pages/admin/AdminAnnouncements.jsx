@@ -409,12 +409,20 @@ export default function AdminAnnouncements() {
                   const ip = act.ip || act.metadata?.ip;
                   const exactLocalTime = formatLocalDateTime(act.createdAt);
                   const relativeTime = formatRelativeTimeLocal(act.createdAt);
+                  const displayDescription =
+                    act.action === "LOGOUT" &&
+                    /^User #\d+ signed out of CollabX$/i.test(
+                      String(act.description || "").trim(),
+                    ) &&
+                    (email || act.user?.name)
+                      ? `${email || act.user.name} signed out of CollabX`
+                      : act.description;
 
                   return (
                     <div key={act.id} className="py-3 first:pt-0 last:pb-0">
                       <div className="flex items-start justify-between gap-2">
                         <p className="text-xs font-semibold text-neutral-950 dark:text-white">
-                          {act.description}
+                          {displayDescription}
                         </p>
                         {isAuthLog && (
                           <span

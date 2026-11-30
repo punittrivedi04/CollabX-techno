@@ -1205,10 +1205,11 @@ export const logoutUser = async (req, res, next) => {
         }
 
         if (userId) {
-            await pool.query(
-                "UPDATE users SET refresh_token_hash = NULL WHERE id = $1",
+            const { rows: loggedOutRows } = await pool.query(
+                "UPDATE users SET refresh_token_hash = NULL WHERE id = $1 RETURNING email, name, role",
                 [userId]
             );
+            const loggedOutUser = loggedOutRows[0] || null;
             revokeUserTokens(userId);
             invalidateUserCache();
             const io = req.app.get("io");
@@ -1218,8 +1219,9 @@ export const logoutUser = async (req, res, next) => {
             void logAuthAudit({
                 req,
                 userId,
-                email: req.user?.email || null,
-                role: req.user?.role || null,
+                email: req.user?.email || loggedOutUser?.email || null,
+                name: req.user?.name || loggedOutUser?.name || null,
+                role: req.user?.role || loggedOutUser?.role || null,
                 action: "LOGOUT",
             });
         }

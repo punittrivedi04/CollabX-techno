@@ -84,11 +84,39 @@ export const logAuthAudit = async ({
     req = null,
     userId = null,
     email = null,
+    name = null,
     role = null,
     action,
     reason = null,
 }) => {
     if (!ALLOWED_AUTH_AUDIT_ACTIONS.has(action)) return null;
+
+    let resolvedEmail = email ? String(email).trim().toLowerCase().slice(0, 254) : null;
+    let resolvedName = name ? String(name).trim().slice(0, 120) : null;
+    let resolvedRole = role || null;
+
+    const parsedUid = Number(userId);
+    if (parsedUid > 0 && !Number.isNaN(parsedUid) && (!resolvedEmail || !resolvedName || !resolvedRole)) {
+        try {
+            const { rows: userRows } = await pool.query(
+                "SELECT email, name, role FROM users WHERE id = $1 LIMIT 1",
+                [parsedUid]
+            );
+            if (userRows[0]) {
+                if (!resolvedEmail && userRows[0].email) {
+                    resolvedEmail = String(userRows[0].email).trim().toLowerCase().slice(0, 254);
+                }
+                if (!resolvedName && userRows[0].name) {
+                    resolvedName = String(userRows[0].name).trim().slice(0, 120);
+                }
+                if (!resolvedRole && userRows[0].role) {
+                    resolvedRole = userRows[0].role;
+                }
+            }
+        } catch {
+            // Non-blocking audit metadata enrichment fallback
+        }
+    }
 
     const now = new Date();
     const ip = extractClientIp(req);
@@ -97,28 +125,29 @@ export const logAuthAudit = async ({
     const serverTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "local";
     const serverTimestamp = formatServerDateTime(now);
     const timestampIST = formatIST(now);
-    const normalizedEmail = email ? String(email).trim().toLowerCase().slice(0, 254) : null;
+    const actorLabel = resolvedEmail || resolvedName || (parsedUid > 0 ? `User #${parsedUid}` : "User");
 
     let description = `Auth event ${action}`;
     if (action === "LOGIN_SUCCESS") {
-        description = `${normalizedEmail || `User #${userId}`} signed into CollabX`;
+        description = `${actorLabel} signed into CollabX`;
     } else if (action === "LOGIN_FAILED") {
-        description = `Failed sign-in attempt${normalizedEmail ? ` for ${normalizedEmail}` : ""}${reason ? ` (${reason})` : ""}`;
+        description = `Failed sign-in attempt${resolvedEmail ? ` for ${resolvedEmail}` : ""}${reason ? ` (${reason})` : ""}`;
     } else if (action === "LOGOUT") {
-        description = `${normalizedEmail || (userId ? `User #${userId}` : "User")} signed out of CollabX`;
+        description = `${actorLabel} signed out of CollabX`;
     }
 
     return logActivity({
-        userId: userId || null,
+        userId: parsedUid > 0 ? parsedUid : null,
         action,
         description,
         entityType: "Auth",
-        entityId: userId || null,
+        entityId: parsedUid > 0 ? parsedUid : null,
         allowAnonymous: true,
         metadata: {
             event: action,
-            email: normalizedEmail,
-            role: role || null,
+            email: resolvedEmail,
+            name: resolvedName,
+            role: resolvedRole,
             ip,
             userAgent,
             timestampISO,
