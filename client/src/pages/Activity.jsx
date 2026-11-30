@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import api from "../services/api";
-import { formatIST, formatRelativeIST, parseTimestamp } from "../utils/formatTime";
+import { formatLocalDateTime, formatRelativeTimeLocal, parseTimestamp } from "../utils/formatTime";
 import {
   Activity as ActivityIcon,
   FolderKanban,
@@ -103,13 +103,7 @@ const getToken = () => {
 };
 
 const formatDate = (date) => {
-  const formatted = formatIST(date, {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const formatted = formatLocalDateTime(date);
   return formatted === "—" ? "Date unavailable" : formatted;
 };
 
@@ -117,7 +111,7 @@ const timeAgo = (date) => {
   if (!date) return "";
   const parsed = parseTimestamp(date);
   if (!parsed) return "";
-  return formatRelativeIST(parsed);
+  return formatRelativeTimeLocal(parsed);
 };
 
 const getProjectId = (project) =>

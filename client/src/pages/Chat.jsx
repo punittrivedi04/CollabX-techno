@@ -18,14 +18,14 @@ import api from "../services/api";
 import { getSocket } from "../services/socket";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
-import { formatISTTime, parseTimestamp } from "../utils/formatTime";
+import { formatLocalTime, parseTimestamp } from "../utils/formatTime";
 
 const getId = (value) => String(value?._id || value?.id || value || "");
 
 const getError = (error) =>
   error.response?.data?.message || error.message || "Something went wrong.";
 
-const formatTime = (ts) => formatISTTime(ts || new Date());
+const formatTime = (ts) => formatLocalTime(ts || new Date());
 
 const normalizeMessage = (payload, fallback = {}) => {
   const raw =

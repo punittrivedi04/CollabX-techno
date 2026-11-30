@@ -25,7 +25,7 @@ import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { getSocket } from "../services/socket";
 import SearchableSelect from "../components/portal/SearchableSelect";
-import { formatISTDate, parseTimestamp } from "../utils/formatTime";
+import { formatLocalDate, parseTimestamp } from "../utils/formatTime";
 
 const getError = (error) =>
   error.response?.data?.message || error.message || "Something went wrong.";
@@ -971,7 +971,7 @@ export default function Team() {
                   </span>
                   <span className="font-semibold text-[#5C6B66] dark:text-[#94A89D]">
                     {(team?.reviewedAt || team?.project?.reviewedAt)
-                      ? `Reviewed on ${formatISTDate(team.reviewedAt || team.project.reviewedAt)}`
+                      ? `Reviewed on ${formatLocalDate(team.reviewedAt || team.project.reviewedAt)}`
                       : "Verified Assessment"}
                   </span>
                 </div>

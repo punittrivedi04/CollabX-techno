@@ -1,11 +1,18 @@
-const IST_TIME_ZONE = "Asia/Kolkata";
-const HAS_TZ_REGEX = /(Z|[+-]\d{2}:?\d{2})$/i;
+const HAS_TZ_REGEX = /(Z|(?:\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)[+-]\d{2}(?::?\d{2})?)$/i;
 const NAIVE_TS_REGEX =
     /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?$/;
 
+const normalizeTzString = (str) => {
+    let normalized = str.replace(/^(\d{4}-\d{2}-\d{2})\s+/, "$1T");
+    normalized = normalized.replace(/([+-]\d{2})$/, "$1:00");
+    normalized = normalized.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+    return normalized;
+};
+
 /**
- * Parse a Date, epoch ms, or timestamp string safely without forcing UTC ('Z')
- * onto naive TIMESTAMP WITHOUT TIME ZONE strings.
+ * Parse a Date, epoch ms, or timestamp string cleanly:
+ * - Explicit offset/UTC strings ('-08', '-08:00', '+05:30', 'Z') preserve exact UTC instant.
+ * - Naive TIMESTAMP WITHOUT TIME ZONE strings parse in server OS local time without forcing 'Z'.
  */
 export const parseTimestamp = (rawDate) => {
     if (rawDate === null || rawDate === undefined || rawDate === "") return null;
@@ -21,7 +28,7 @@ export const parseTimestamp = (rawDate) => {
     if (!str) return null;
 
     if (HAS_TZ_REGEX.test(str) || /GMT|UTC/i.test(str)) {
-        const d = new Date(str);
+        const d = new Date(normalizeTzString(str));
         return Number.isNaN(d.getTime()) ? null : d;
     }
 
@@ -43,16 +50,15 @@ export const parseTimestamp = (rawDate) => {
 };
 
 /**
- * Format a timestamp in Asia/Kolkata (IST) for logs, API responses, and audit trails.
+ * Format a timestamp dynamically in the server's active OS timezone (or custom timeZone override).
  */
-export const formatIST = (rawDate, options = {}) => {
+export const formatServerDateTime = (rawDate, options = {}) => {
     const parsed = parseTimestamp(rawDate);
     if (!parsed) return null;
 
-    return new Intl.DateTimeFormat("en-IN", {
-        timeZone: IST_TIME_ZONE,
+    return new Intl.DateTimeFormat(undefined, {
         day: "2-digit",
-        month: "2-digit",
+        month: "short",
         year: "numeric",
         hour: "2-digit",
         minute: "2-digit",
@@ -61,3 +67,6 @@ export const formatIST = (rawDate, options = {}) => {
         ...options,
     }).format(parsed);
 };
+
+export const formatIST = (rawDate, options = {}) =>
+    formatServerDateTime(rawDate, { timeZone: "Asia/Kolkata", ...options });

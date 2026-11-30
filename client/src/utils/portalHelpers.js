@@ -1,8 +1,8 @@
 import {
+  formatLocalDate,
+  formatLocalDateTime,
+  formatRelativeTimeLocal,
   formatIST,
-  formatISTDate,
-  formatISTDateTime,
-  formatRelativeIST,
 } from "./formatTime";
 
 export { formatIST };
@@ -25,15 +25,15 @@ export function getInitials(name = "User") {
 }
 
 export function formatDate(value) {
-  return formatISTDate(value);
+  return formatLocalDate(value);
 }
 
 export function formatDateTime(value) {
-  return formatISTDateTime(value);
+  return formatLocalDateTime(value);
 }
 
 export function formatRelativeTime(value) {
-  return formatRelativeIST(value);
+  return formatRelativeTimeLocal(value);
 }
 
 export function timeAgo(value) {

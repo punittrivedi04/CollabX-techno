@@ -23,7 +23,7 @@ import {
 
 import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
-import { formatISTDate } from "../utils/formatTime";
+import { formatLocalDate } from "../utils/formatTime";
 import { getEffectiveRole } from "../utils/roles";
 
 function getInitials(name = "User") {
@@ -37,7 +37,7 @@ function getInitials(name = "User") {
 
 function formatDate(dateString) {
   if (!dateString) return "Active Member";
-  const formatted = formatISTDate(dateString);
+  const formatted = formatLocalDate(dateString);
   return formatted === "—" ? "Active Member" : formatted;
 }
 

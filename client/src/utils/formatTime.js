@@ -1,11 +1,18 @@
-const IST_TIME_ZONE = "Asia/Kolkata";
-const HAS_TZ_REGEX = /(Z|[+-]\d{2}:?\d{2})$/i;
+const HAS_TZ_REGEX = /(Z|(?:\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)[+-]\d{2}(?::?\d{2})?)$/i;
 const NAIVE_TS_REGEX =
   /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?$/;
 
+const normalizeTzString = (str) => {
+  let normalized = str.replace(/^(\d{4}-\d{2}-\d{2})\s+/, "$1T");
+  // Normalize short PostgreSQL TIMESTAMPTZ offsets like '-08' or '+0530' -> '-08:00' / '+05:30'
+  normalized = normalized.replace(/([+-]\d{2})$/, "$1:00");
+  normalized = normalized.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+  return normalized;
+};
+
 /**
- * Parse a timestamp safely without blindly appending 'Z' (UTC) onto naive
- * PostgreSQL TIMESTAMP WITHOUT TIME ZONE strings.
+ * Parse a timestamp cleanly against explicit offsets ('Z', '-08', '+05:30')
+ * OR naive wall-clock strings ('YYYY-MM-DD HH:MM:SS') without blindly appending 'Z'.
  */
 export function parseTimestamp(rawDate) {
   if (rawDate === null || rawDate === undefined || rawDate === "") return null;
@@ -22,13 +29,13 @@ export function parseTimestamp(rawDate) {
   const trimmed = String(rawDate).trim();
   if (!trimmed) return null;
 
-  // Strings with explicit offset ('Z', '+05:30', '-0400') or GMT/UTC preserve instant
+  // Strings with explicit offset ('Z', '-08', '-08:00', '+05:30', 'GMT', 'UTC') preserve exact instant
   if (HAS_TZ_REGEX.test(trimmed) || /GMT|UTC/i.test(trimmed)) {
-    const parsedTz = new Date(trimmed);
+    const parsedTz = new Date(normalizeTzString(trimmed));
     return Number.isNaN(parsedTz.getTime()) ? null : parsedTz;
   }
 
-  // Naive strings (e.g. '2026-11-30 11:59:58' or '2026-11-30T11:59:58') parse in local time
+  // Naive strings (no offset) parse in the viewer's browser local timezone — never force 'Z'
   const naiveMatch = trimmed.match(NAIVE_TS_REGEX);
   if (naiveMatch) {
     const year = Number(naiveMatch[1]);
@@ -49,44 +56,13 @@ export function parseTimestamp(rawDate) {
 }
 
 /**
- * Format any supported timestamp cleanly in IST (Asia/Kolkata).
+ * Format timestamp dynamically in the viewer's current/local browser timezone.
  */
-export function formatIST(rawDate, options = {}) {
+export function formatLocalDateTime(rawDate, options = {}) {
   const parsed = parseTimestamp(rawDate);
   if (!parsed) return "—";
 
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: IST_TIME_ZONE,
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: true,
-    ...options,
-  }).format(parsed);
-}
-
-export function formatISTDate(rawDate, options = {}) {
-  const parsed = parseTimestamp(rawDate);
-  if (!parsed) return "—";
-
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: IST_TIME_ZONE,
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    ...options,
-  }).format(parsed);
-}
-
-export function formatISTDateTime(rawDate, options = {}) {
-  const parsed = parseTimestamp(rawDate);
-  if (!parsed) return "—";
-
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: IST_TIME_ZONE,
+  return new Intl.DateTimeFormat(undefined, {
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -97,12 +73,23 @@ export function formatISTDateTime(rawDate, options = {}) {
   }).format(parsed);
 }
 
-export function formatISTTime(rawDate, options = {}) {
+export function formatLocalDate(rawDate, options = {}) {
   const parsed = parseTimestamp(rawDate);
   if (!parsed) return "—";
 
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: IST_TIME_ZONE,
+  return new Intl.DateTimeFormat(undefined, {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    ...options,
+  }).format(parsed);
+}
+
+export function formatLocalTime(rawDate, options = {}) {
+  const parsed = parseTimestamp(rawDate);
+  if (!parsed) return "—";
+
+  return new Intl.DateTimeFormat(undefined, {
     hour: "2-digit",
     minute: "2-digit",
     hour12: true,
@@ -110,7 +97,7 @@ export function formatISTTime(rawDate, options = {}) {
   }).format(parsed);
 }
 
-export function formatRelativeIST(rawDate) {
+export function formatRelativeTimeLocal(rawDate) {
   const parsed = parseTimestamp(rawDate);
   if (!parsed) return "Just now";
 
@@ -138,3 +125,22 @@ export function formatRelativeIST(rawDate) {
   if (years === 1) return "1 year ago";
   return `${years} years ago`;
 }
+
+// Backwards-compatible alias that also formats dynamically in the viewer's local timezone by default
+export function formatIST(rawDate, options = {}) {
+  return formatLocalDateTime(rawDate, {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+    ...options,
+  });
+}
+
+export const formatISTDate = formatLocalDate;
+export const formatISTDateTime = formatLocalDateTime;
+export const formatISTTime = formatLocalTime;
+export const formatRelativeIST = formatRelativeTimeLocal;

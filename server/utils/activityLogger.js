@@ -1,5 +1,5 @@
 import pool from "../config/db.js";
-import { formatIST } from "./formatTime.js";
+import { formatServerDateTime, formatIST } from "./formatTime.js";
 
 export const AUTH_AUDIT_ACTIONS = ["LOGIN_SUCCESS", "LOGIN_FAILED", "LOGOUT"];
 const ALLOWED_AUTH_AUDIT_ACTIONS = new Set(AUTH_AUDIT_ACTIONS);
@@ -90,9 +90,13 @@ export const logAuthAudit = async ({
 }) => {
     if (!ALLOWED_AUTH_AUDIT_ACTIONS.has(action)) return null;
 
+    const now = new Date();
     const ip = extractClientIp(req);
     const userAgent = String(req?.headers?.["user-agent"] || "unknown").slice(0, 300);
-    const timestampIST = formatIST(new Date());
+    const timestampISO = now.toISOString();
+    const serverTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "local";
+    const serverTimestamp = formatServerDateTime(now);
+    const timestampIST = formatIST(now);
     const normalizedEmail = email ? String(email).trim().toLowerCase().slice(0, 254) : null;
 
     let description = `Auth event ${action}`;
@@ -117,6 +121,9 @@ export const logAuthAudit = async ({
             role: role || null,
             ip,
             userAgent,
+            timestampISO,
+            serverTimestamp,
+            serverTimeZone,
             timestampIST,
             ...(reason ? { reason } : {}),
         },

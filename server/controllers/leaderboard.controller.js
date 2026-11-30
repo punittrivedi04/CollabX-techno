@@ -4,17 +4,19 @@ import { readCache, aggregateCache, invalidateAllCaches } from "../utils/microCa
 import logActivity from "../utils/activityLogger.js";
 import { isDirector } from "../middleware/directorGuard.js";
 
+import { parseTimestamp } from "../utils/formatTime.js";
+
 const toIsoTimestamp = (val) => {
     if (!val) return null;
     if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val.toISOString();
     const s = String(val).trim();
     if (!s) return null;
     // Preserve naive TIMESTAMP WITHOUT TIME ZONE strings without blindly appending 'Z'
-    if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(s) && !/GMT|UTC/i.test(s)) {
+    if (!/(Z|[+-]\d{2}(?::?\d{2})?)$/i.test(s) && !/GMT|UTC/i.test(s)) {
         return s;
     }
-    const parsed = new Date(s);
-    return Number.isNaN(parsed.getTime()) ? s : parsed.toISOString();
+    const parsed = parseTimestamp(s);
+    return parsed ? parsed.toISOString() : s;
 };
 
 /**
