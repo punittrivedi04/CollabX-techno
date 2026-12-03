@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import api from "../../services/api";
+import { formatLocalDateTime } from "../../utils/formatTime";
 import {
   calculateProjectProgress,
   formatDate,
@@ -80,6 +81,8 @@ function CleanBadge({ label }) {
 
 export default function AdminOverview() {
   const [data, setData] = useState(null);
+  const [meetings, setMeetings] = useState([]);
+  const [weeklyUpdates, setWeeklyUpdates] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -89,8 +92,18 @@ export default function AdminOverview() {
     else setLoading(true);
     setError("");
     try {
-      const res = await api.get("/admin/overview");
-      setData(res.data?.data || res.data || null);
+      const [ovRes, mtgRes, updRes] = await Promise.all([
+        api.get("/admin/overview"),
+        api.get("/meetings").catch(() => ({ data: { meetings: [] } })),
+        api.get("/weekly-updates").catch(() => ({ data: { updates: [] } })),
+      ]);
+      setData(ovRes.data?.data || ovRes.data || null);
+      setMeetings(
+        Array.isArray(mtgRes.data?.meetings) ? mtgRes.data.meetings : [],
+      );
+      setWeeklyUpdates(
+        Array.isArray(updRes.data?.updates) ? updRes.data.updates : [],
+      );
     } catch (err) {
       setError(getErrorMessage(err, "Unable to load admin overview."));
     } finally {
@@ -332,9 +345,9 @@ export default function AdminOverview() {
                     );
                     const total = Number(
                       m.teamCount ??
-                        m.projectCount ??
-                        m.totalProjects ??
-                        completed + active,
+                      m.projectCount ??
+                      m.totalProjects ??
+                      completed + active,
                     );
                     const theme = getMentorPerformanceTheme(completed, total);
 
@@ -375,9 +388,8 @@ export default function AdminOverview() {
                           <div className="flex items-center justify-between text-[11px]">
                             <span className="font-medium text-neutral-500 dark:text-neutral-400">
                               {total > 0
-                                ? `${completed} of ${total} ${
-                                    total === 1 ? "project" : "projects"
-                                  } completed`
+                                ? `${completed} of ${total} ${total === 1 ? "project" : "projects"
+                                } completed`
                                 : "No assigned projects"}
                             </span>
                             <span className={`font-bold ${theme.textColor}`}>
@@ -618,6 +630,89 @@ export default function AdminOverview() {
                   ))
                 )}
               </div>
+            </SectionCard>
+          </div>
+
+          {/* Scheduled Project Meetings + Weekly Updates Feed (Project Manager View) */}
+          <div className="grid gap-6 lg:grid-cols-2">
+            <SectionCard
+              title={`Scheduled Project Meetings (${meetings.length})`}
+              subtitle="Meetings organized by Faculty Mentors across project teams"
+              className="dark:!border-white/12 dark:!bg-[#08080A]"
+              action={
+                <Link
+                  to="/admin/teams"
+                  className="text-xs font-bold text-neutral-800 hover:underline dark:text-neutral-200"
+                >
+                  Inspect Teams →
+                </Link>
+              }
+            >
+              {meetings.length === 0 ? (
+                <EmptyState
+                  icon={CalendarClock}
+                  title="No meetings scheduled yet"
+                  description="Meetings scheduled by mentors inside any project will appear here."
+                />
+              ) : (
+                <div className="space-y-2.5">
+                  {meetings.slice(0, 8).map((mtg) => (
+                    <Link
+                      key={mtg.id}
+                      to={`/admin/teams/${mtg.projectId}`}
+                      className="block rounded-xl border border-black/10 bg-neutral-50 p-3 transition hover:border-black/30 dark:border-white/10 dark:bg-[#101014] dark:hover:border-white/30"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-xs font-bold text-neutral-950 dark:text-white">
+                          {mtg.title}
+                        </p>
+                        <CleanBadge label={mtg.meetingType || "meeting"} />
+                      </div>
+                      <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
+                        {mtg.projectTitle} · {formatLocalDateTime(mtg.scheduledAt)}
+                        {mtg.createdBy?.name ? ` · By ${mtg.createdBy.name}` : ""}
+                      </p>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </SectionCard>
+
+            <SectionCard
+              title={`Recent Weekly Updates (${weeklyUpdates.length})`}
+              subtitle="Weekly progress submissions from students & mentors"
+              className="dark:!border-white/12 dark:!bg-[#08080A]"
+            >
+              {weeklyUpdates.length === 0 ? (
+                <EmptyState
+                  icon={Activity}
+                  title="No weekly updates posted yet"
+                  description="Team members and mentors can post weekly progress inside each project."
+                />
+              ) : (
+                <div className="space-y-2.5">
+                  {weeklyUpdates.slice(0, 6).map((upd) => (
+                    <Link
+                      key={upd.id}
+                      to={`/admin/teams/${upd.projectId}`}
+                      className="block rounded-xl border border-black/10 bg-neutral-50 p-3 transition hover:border-black/30 dark:border-white/10 dark:bg-[#101014] dark:hover:border-white/30"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-xs font-bold text-neutral-950 dark:text-white">
+                          {upd.projectTitle} · {upd.author?.name || "Member"}
+                        </p>
+                        {upd.completionPct !== null &&
+                          upd.completionPct !== undefined && (
+                            <CleanBadge label={`${upd.completionPct}%`} />
+                          )}
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-[11px] text-neutral-600 dark:text-neutral-300">
+                        {upd.doneThisWeek}
+                      </p>
+                    </Link>
+                  ))}
+                </div>
+              )}
             </SectionCard>
           </div>
 

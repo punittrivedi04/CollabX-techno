@@ -233,10 +233,16 @@ export default function AdminTeams() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-neutral-500 dark:text-neutral-400">
                         <Award size={13} strokeWidth={1.85} />
-                        <span>Mentor</span>
+                        <span>
+                          {Array.isArray(t.mentors) && t.mentors.length > 1
+                            ? `Mentors (${t.mentors.length})`
+                            : "Mentor"}
+                        </span>
                       </span>
                       <span className="truncate font-bold text-neutral-950 dark:text-white">
-                        {t.mentor?.name || "Unassigned"}
+                        {Array.isArray(t.mentors) && t.mentors.length > 0
+                          ? t.mentors.map((m) => m.name).join(", ")
+                          : t.mentor?.name || "Unassigned"}
                       </span>
                     </div>
 

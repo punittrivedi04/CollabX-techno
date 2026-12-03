@@ -19,6 +19,14 @@ import { isDirector } from "../middleware/directorGuard.js";
 import logActivity, { NON_AUTH_ACTIVITY_PREDICATE } from "../utils/activityLogger.js";
 import { sendAccountApprovalEmail, sendAnnouncementEmail } from "../utils/sendEmail.js";
 import { purgeProjectAndDependents } from "../utils/projectCleanup.js";
+import {
+    addProjectMentorRecord,
+    getProjectMentors,
+    getProjectMentorsMap,
+    isUserProjectMentor,
+    removeProjectMentorRecord,
+} from "../utils/projectMentors.js";
+import { getProjectRemovalRequests } from "../utils/removalRequests.js";
 
 const ALLOWED_ADMIN_STUDENT_STATUSES = new Set(["all", "active", "inactive", "unclassified"]);
 
@@ -168,10 +176,14 @@ export const getAdminOverview = async (req, res, next) => {
                 pool.query(`
                     SELECT m.id, m.name, m.email, m.roll_no, m.role, m.phone, m.mentor_id, m.role_classified,
                            m.is_verified, m.is_active, m.created_at,
-                           (SELECT COUNT(*)::int FROM projects p WHERE p.mentor_id = m.id AND p.status != 'Archived') AS team_count,
                            (
                                SELECT COUNT(*)::int FROM projects p
-                               WHERE p.mentor_id = m.id
+                               WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id))
+                                 AND p.status != 'Archived'
+                           ) AS team_count,
+                           (
+                               SELECT COUNT(*)::int FROM projects p
+                               WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id))
                                  AND p.status != 'Archived'
                                  AND NOT (
                                      p.status = 'Completed'
@@ -209,16 +221,24 @@ export const getAdminOverview = async (req, res, next) => {
                                SELECT COUNT(DISTINCT sid)::int FROM (
                                    SELECT s.id AS sid FROM users s WHERE s.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
                                    UNION
-                                   SELECT p.owner_id AS sid FROM projects p JOIN users s ON s.id = p.owner_id WHERE p.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
+                                   SELECT p.owner_id AS sid FROM projects p JOIN users s ON s.id = p.owner_id
+                                   WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id))
+                                     AND LOWER(COALESCE(s.role, 'student')) = 'student'
                                    UNION
-                                   SELECT pm.user_id AS sid FROM project_members pm JOIN projects p ON p.id = pm.project_id JOIN users s ON s.id = pm.user_id WHERE p.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
+                                   SELECT pm.user_id AS sid FROM project_members pm JOIN projects p ON p.id = pm.project_id JOIN users s ON s.id = pm.user_id
+                                   WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id))
+                                     AND LOWER(COALESCE(s.role, 'student')) = 'student'
                                ) stu
                            ) AS student_count,
                            (SELECT COUNT(*)::int FROM users s WHERE s.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student') AS direct_student_count,
-                           (SELECT COUNT(*)::int FROM projects p WHERE p.mentor_id = m.id AND p.status != 'Archived') AS team_count,
                            (
                                SELECT COUNT(*)::int FROM projects p
-                               WHERE p.mentor_id = m.id
+                               WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id))
+                                 AND p.status != 'Archived'
+                           ) AS team_count,
+                           (
+                               SELECT COUNT(*)::int FROM projects p
+                               WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id))
                                  AND p.status != 'Archived'
                                  AND NOT (
                                      p.status = 'Completed'
@@ -228,7 +248,7 @@ export const getAdminOverview = async (req, res, next) => {
                            ) AS active_project_count,
                            (
                                SELECT COUNT(*)::int FROM projects p
-                               WHERE p.mentor_id = m.id
+                               WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id))
                                  AND p.status = 'Completed'
                                  AND (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id) >= 1
                                  AND (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id AND t.status = 'Completed') = (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id)
@@ -1339,15 +1359,19 @@ export const getAdminMentors = async (req, res, next) => {
                             SELECT COUNT(DISTINCT sid)::int FROM (
                                 SELECT s.id AS sid FROM users s WHERE s.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
                                 UNION
-                                SELECT p.owner_id AS sid FROM projects p JOIN users s ON s.id = p.owner_id WHERE p.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
+                                SELECT p.owner_id AS sid FROM projects p JOIN users s ON s.id = p.owner_id
+                                WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id))
+                                  AND LOWER(COALESCE(s.role, 'student')) = 'student'
                                 UNION
-                                SELECT pm.user_id AS sid FROM project_members pm JOIN projects p ON p.id = pm.project_id JOIN users s ON s.id = pm.user_id WHERE p.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
+                                SELECT pm.user_id AS sid FROM project_members pm JOIN projects p ON p.id = pm.project_id JOIN users s ON s.id = pm.user_id
+                                WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id))
+                                  AND LOWER(COALESCE(s.role, 'student')) = 'student'
                             ) stu
                         ) AS assigned_student_count,
                         (SELECT COUNT(*)::int FROM users s WHERE s.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student') AS direct_student_count,
-                        (SELECT COUNT(*)::int FROM projects p WHERE p.mentor_id = m.id) AS team_count,
-                        (SELECT COUNT(*)::int FROM projects p WHERE p.mentor_id = m.id AND p.status != 'Completed') AS active_project_count,
-                        (SELECT COUNT(*)::int FROM projects p WHERE p.mentor_id = m.id AND p.status = 'Completed') AS completed_project_count
+                        (SELECT COUNT(*)::int FROM projects p WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id))) AS team_count,
+                        (SELECT COUNT(*)::int FROM projects p WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id)) AND p.status != 'Completed') AS active_project_count,
+                        (SELECT COUNT(*)::int FROM projects p WHERE (p.mentor_id = m.id OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id)) AND p.status = 'Completed') AS completed_project_count
                  FROM users m
                  WHERE ${conditions.join(" AND ")}
                  ORDER BY team_count DESC, completed_project_count DESC, active_project_count DESC, m.name ASC
@@ -1405,7 +1429,7 @@ export const getAdminMentorById = async (req, res, next) => {
                             (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id AND t.status = 'Completed') AS completed_tasks
                      FROM projects p
                      LEFT JOIN users o ON o.id = p.owner_id
-                     WHERE p.mentor_id = $1
+                     WHERE (p.mentor_id = $1 OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1))
                      ORDER BY p.created_at DESC;`,
                     [mentorId]
                 ),
@@ -1416,11 +1440,15 @@ export const getAdminMentorById = async (req, res, next) => {
                      WHERE LOWER(COALESCE(u.role, 'student')) = 'student'
                        AND (
                            u.mentor_id = $1
-                           OR u.id IN (SELECT owner_id FROM projects WHERE mentor_id = $1 AND owner_id IS NOT NULL)
+                           OR u.id IN (
+                               SELECT owner_id FROM projects p
+                               WHERE (p.mentor_id = $1 OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1))
+                                 AND owner_id IS NOT NULL
+                           )
                            OR u.id IN (
                                SELECT pm.user_id FROM project_members pm
                                JOIN projects p ON p.id = pm.project_id
-                               WHERE p.mentor_id = $1
+                               WHERE (p.mentor_id = $1 OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1))
                            )
                        )
                      ORDER BY u.name ASC;`,
@@ -1572,12 +1600,23 @@ export const getAdminTeams = async (req, res, next) => {
             if (search) {
                 params.push(`%${escapeLikePattern(search)}%`);
                 const idx = params.length;
-                conditions.push(`(p.title ILIKE $${idx} ESCAPE '\\' OR COALESCE(p.description, '') ILIKE $${idx} ESCAPE '\\' OR COALESCE(o.name, '') ILIKE $${idx} ESCAPE '\\' OR COALESCE(m.name, '') ILIKE $${idx} ESCAPE '\\')`);
+                conditions.push(`(
+                    p.title ILIKE $${idx} ESCAPE '\\'
+                    OR COALESCE(p.description, '') ILIKE $${idx} ESCAPE '\\'
+                    OR COALESCE(o.name, '') ILIKE $${idx} ESCAPE '\\'
+                    OR COALESCE(m.name, '') ILIKE $${idx} ESCAPE '\\'
+                    OR EXISTS (
+                        SELECT 1 FROM project_mentors pmn
+                        JOIN users mu ON mu.id = pmn.user_id
+                        WHERE pmn.project_id = p.id AND mu.name ILIKE $${idx} ESCAPE '\\'
+                    )
+                )`);
             }
 
             if (mentorId) {
                 params.push(mentorId);
-                conditions.push(`p.mentor_id = $${params.length}`);
+                const idx = params.length;
+                conditions.push(`(p.mentor_id = $${idx} OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $${idx}))`);
             }
 
             if (statusFilter && statusFilter.toLowerCase() !== "all") {
@@ -1615,8 +1654,11 @@ export const getAdminTeams = async (req, res, next) => {
                 params
             );
 
+            const mentorsMap = await getProjectMentorsMap(rows.map((p) => p.id));
+
             const now = Date.now();
             return rows.map((p) => {
+                const projectMentors = mentorsMap.get(p.id) || (p.mentor_id ? [{ id: p.mentor_id, name: p.mentor_name, email: p.mentor_email }] : []);
                 const totalT = Number(p.total_tasks || 0);
                 const compT = Number(p.completed_tasks || 0);
                 const taskProgressRate = totalT > 0 ? Math.round((compT / totalT) * 100) : 0;
@@ -1636,7 +1678,8 @@ export const getAdminTeams = async (req, res, next) => {
                     progress: taskProgressRate,
                     deadline: p.deadline,
                     isOverdue,
-                    mentor: p.mentor_id ? { id: p.mentor_id, name: p.mentor_name, email: p.mentor_email } : null,
+                    mentor: projectMentors[0] || null,
+                    mentors: projectMentors,
                     teamLeader: p.owner_id
                         ? { id: p.owner_id, name: p.owner_name, email: p.owner_email, roll_no: p.owner_roll_no || "" }
                         : null,
@@ -1694,7 +1737,7 @@ export const getAdminTeamById = async (req, res, next) => {
             if (projRes.rows.length === 0) return null;
             const p = projRes.rows[0];
 
-            const [membersRes, tasksRes, activitiesRes] = await Promise.all([
+            const [membersRes, projectMentors, tasksRes, activitiesRes, removalRequests] = await Promise.all([
                 pool.query(
                     `SELECT pm.role, u.id, u.name, u.email, u.roll_no, u.phone, u.is_active
                      FROM project_members pm
@@ -1703,6 +1746,7 @@ export const getAdminTeamById = async (req, res, next) => {
                      ORDER BY u.name ASC;`,
                     [projectId]
                 ),
+                getProjectMentors(projectId),
                 pool.query(
                     `SELECT t.*, p.title AS project_title,
                             u_a.name AS assignee_name, u_a.email AS assignee_email,
@@ -1728,6 +1772,7 @@ export const getAdminTeamById = async (req, res, next) => {
                      LIMIT 30;`,
                     [projectId]
                 ),
+                getProjectRemovalRequests(projectId, { status: "Pending" }),
             ]);
 
             const teamLeader = p.owner_id
@@ -1780,9 +1825,12 @@ export const getAdminTeamById = async (req, res, next) => {
                 priority: p.priority,
                 progress: taskProgressRate,
                 deadline: p.deadline,
-                mentor: p.mentor_id
-                    ? { id: p.mentor_id, name: p.mentor_name, email: p.mentor_email, phone: p.mentor_phone || "" }
-                    : null,
+                mentor: projectMentors[0]
+                    ? projectMentors[0]
+                    : p.mentor_id
+                      ? { id: p.mentor_id, name: p.mentor_name, email: p.mentor_email, phone: p.mentor_phone || "" }
+                      : null,
+                mentors: projectMentors,
                 teamLeader,
                 owner: teamLeader,
                 members,
@@ -1810,6 +1858,7 @@ export const getAdminTeamById = async (req, res, next) => {
                 recentActivities: activitiesRes.rows.map(formatActivityRow),
                 mentorReview: p.mentor_review || null,
                 reviewedAt: p.reviewed_at || null,
+                removalRequests,
             };
         });
 
@@ -1883,6 +1932,19 @@ export const reassignProjectMentor = async (req, res, next) => {
             [nextMentorId, projectId]
         );
         const updatedProject = rows[0];
+        if (previousMentorId && Number(previousMentorId) !== Number(nextMentorId)) {
+            await pool.query("DELETE FROM project_mentors WHERE project_id = $1 AND user_id = $2;", [
+                projectId,
+                previousMentorId,
+            ]);
+        }
+        if (nextMentorId) {
+            await addProjectMentorRecord({
+                projectId,
+                mentorId: nextMentorId,
+                addedBy: req.user.id,
+            });
+        }
         const io = req.app.get("io");
 
         // Evict previous mentor from project official chat room if changed and unassign project tasks
@@ -1977,6 +2039,177 @@ export const reassignProjectMentor = async (req, res, next) => {
 };
 
 // ==========================================
+// 12b. POST /api/admin/projects/:projectId/mentors & DELETE /api/admin/projects/:projectId/mentors/:mentorId
+// ==========================================
+export const addAdminProjectMentor = async (req, res, next) => {
+    try {
+        const projectId = parsePositiveInt(req.params.projectId);
+        const { mentor_id, mentorId } = pickAllowedFields(req.body, ["mentor_id", "mentorId"]);
+        const targetMentorId = parsePositiveInt(mentorId ?? mentor_id);
+
+        if (!projectId || !targetMentorId) {
+            return res.status(400).json({ success: false, message: "Valid projectId and mentorId are required" });
+        }
+
+        const projRes = await pool.query("SELECT id, title, owner_id FROM projects WHERE id = $1;", [projectId]);
+        if (projRes.rows.length === 0) {
+            return res.status(404).json({ success: false, message: "Project not found" });
+        }
+        const project = projRes.rows[0];
+
+        const mentorRes = await pool.query(
+            "SELECT id, name, email, role, is_active FROM users WHERE id = $1;",
+            [targetMentorId]
+        );
+        const targetMentor = mentorRes.rows[0];
+        if (
+            !targetMentor ||
+            !targetMentor.is_active ||
+            !isMentorRole(targetMentor.role) ||
+            isProtectedAccount(targetMentor)
+        ) {
+            return res.status(400).json({ success: false, message: "Target mentor must be an active mentor account" });
+        }
+
+        if (await isUserProjectMentor(projectId, targetMentorId)) {
+            return res.status(400).json({
+                success: false,
+                message: `${targetMentor.name} is already assigned as a mentor for this project`,
+            });
+        }
+
+        await addProjectMentorRecord({
+            projectId,
+            mentorId: targetMentorId,
+            addedBy: req.user.id,
+        });
+
+        await pool.query(
+            `UPDATE invitations
+             SET status = 'Accepted', recipient_id = COALESCE(recipient_id, $2)
+             WHERE project_id = $1 AND LOWER(COALESCE(role, 'member')) = 'mentor'
+               AND status IN ('Pending', 'Expired') AND recipient_id = $2;`,
+            [projectId, targetMentorId]
+        );
+
+        await logActivity({
+            projectId,
+            userId: req.user.id,
+            action: "ADMIN_MENTOR_ADDED",
+            description: `Admin ${req.user.name} added Faculty Mentor ${targetMentor.name} to "${project.title}"`,
+            entityType: "Project",
+            entityId: projectId,
+            metadata: { adminId: req.user.id, projectId, mentorId: targetMentorId },
+        });
+
+        const io = req.app.get("io");
+        await createNotification({
+            userId: targetMentorId,
+            title: "Added as Project Mentor",
+            message: `Admin ${req.user.name} added you as a Faculty Mentor for "${project.title}".`,
+            type: "project_mentor",
+            io,
+        });
+        if (project.owner_id) {
+            await createNotification({
+                userId: project.owner_id,
+                title: "Project Mentor Added",
+                message: `${targetMentor.name} has been added as a Faculty Mentor for "${project.title}".`,
+                type: "project_mentor",
+                io,
+            });
+        }
+
+        invalidateAllCaches();
+        const mentors = await getProjectMentors(projectId);
+
+        return res.status(201).json({
+            success: true,
+            message: `${targetMentor.name} added as a project mentor successfully.`,
+            mentors,
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const removeAdminProjectMentor = async (req, res, next) => {
+    try {
+        const projectId = parsePositiveInt(req.params.projectId);
+        const mentorId = parsePositiveInt(req.params.mentorId);
+
+        if (!projectId || !mentorId) {
+            return res.status(400).json({ success: false, message: "Valid projectId and mentorId are required" });
+        }
+
+        const projRes = await pool.query("SELECT id, title, owner_id FROM projects WHERE id = $1;", [projectId]);
+        if (projRes.rows.length === 0) {
+            return res.status(404).json({ success: false, message: "Project not found" });
+        }
+        const project = projRes.rows[0];
+
+        const currentMentors = await getProjectMentors(projectId);
+        const target = currentMentors.find((m) => Number(m.id) === mentorId);
+        if (!target) {
+            return res.status(404).json({ success: false, message: "Mentor is not assigned to this project" });
+        }
+
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            await removeProjectMentorRecord({ projectId, mentorId, client });
+            await client.query(
+                "UPDATE tasks SET assigned_to = NULL, updated_at = NOW() WHERE project_id = $1 AND assigned_to = $2;",
+                [projectId, mentorId]
+            );
+            await client.query("COMMIT");
+        } catch (err) {
+            await client.query("ROLLBACK");
+            throw err;
+        } finally {
+            client.release();
+        }
+
+        const io = req.app.get("io");
+        if (io) {
+            io.in(`user:${mentorId}`).socketsLeave([
+                `project_${projectId}_official`,
+                `project_${projectId}_unofficial`,
+            ]);
+        }
+
+        await logActivity({
+            projectId,
+            userId: req.user.id,
+            action: "ADMIN_MENTOR_REMOVED",
+            description: `Admin ${req.user.name} removed Faculty Mentor ${target.name} from "${project.title}"`,
+            entityType: "Project",
+            entityId: projectId,
+            metadata: { adminId: req.user.id, projectId, mentorId },
+        });
+
+        await createNotification({
+            userId: mentorId,
+            title: "Mentor Unassigned",
+            message: `Admin ${req.user.name} removed you as a mentor from "${project.title}".`,
+            type: "mentor_unassigned",
+            io,
+        });
+
+        invalidateAllCaches();
+        const mentors = await getProjectMentors(projectId);
+
+        return res.status(200).json({
+            success: true,
+            message: `${target.name} removed from project mentors.`,
+            mentors,
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+// ==========================================
 // 13. PATCH /api/admin/users/:id/role
 // ==========================================
 export const transitionUserRole = async (req, res, next) => {
@@ -2057,8 +2290,8 @@ export const transitionUserRole = async (req, res, next) => {
             const depRes = await client.query(
                 `SELECT
                     (SELECT COUNT(*)::int FROM users WHERE mentor_id = $1) AS assigned_students,
-                    (SELECT COUNT(*)::int FROM projects WHERE mentor_id = $1) AS active_teams,
-                    (SELECT COUNT(*)::int FROM projects WHERE mentor_id = $1 AND status != 'Completed') AS active_projects;`,
+                    (SELECT COUNT(*)::int FROM projects p WHERE (p.mentor_id = $1 OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1))) AS active_teams,
+                    (SELECT COUNT(*)::int FROM projects p WHERE (p.mentor_id = $1 OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1)) AND p.status != 'Completed') AS active_projects;`,
                 [targetUserId]
             );
 
@@ -2096,7 +2329,7 @@ export const transitionUserRole = async (req, res, next) => {
                              UNION
                              SELECT pm.user_id AS uid FROM project_members pm WHERE pm.project_id = p.id
                          ) members
-                         WHERE p.mentor_id = $1 AND uid IS NOT NULL AND uid != $1;`,
+                         WHERE (p.mentor_id = $1 OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1)) AND uid IS NOT NULL AND uid != $1;`,
                         [targetUserId]
                     ),
                     client.query(
@@ -2147,6 +2380,17 @@ export const transitionUserRole = async (req, res, next) => {
                     replacementId,
                     targetUserId,
                 ]);
+                if (replacementId) {
+                    await client.query(
+                        `INSERT INTO project_mentors (project_id, user_id, added_by, created_at)
+                         SELECT project_id, $1, $3, NOW()
+                         FROM project_mentors
+                         WHERE user_id = $2
+                         ON CONFLICT (project_id, user_id) DO NOTHING;`,
+                        [replacementId, targetUserId, req.user.id]
+                    );
+                }
+                await client.query("DELETE FROM project_mentors WHERE user_id = $1;", [targetUserId]);
 
                 // Build per-student notifications so every team member is notified about mentor removal/reassignment
                 const notifiedStudentIds = new Set();
@@ -2638,10 +2882,26 @@ const deleteUserSafelyInTransaction = async (client, targetUser, adminUser, audi
     }
 
     // 2. Clear mentor assignments from projects and students
+    const { rows: mentoredProjRows } = await client.query(
+        "SELECT project_id FROM project_mentors WHERE user_id = $1;",
+        [targetUserId]
+    );
+    await client.query("DELETE FROM project_mentors WHERE user_id = $1;", [targetUserId]);
     await client.query(
         "UPDATE projects SET mentor_id = NULL, updated_at = NOW() WHERE mentor_id = $1;",
         [targetUserId]
     );
+    for (const mp of mentoredProjRows) {
+        await client.query(
+            `UPDATE projects
+             SET mentor_id = COALESCE(
+                 mentor_id,
+                 (SELECT user_id FROM project_mentors WHERE project_id = $1 ORDER BY created_at ASC, user_id ASC LIMIT 1)
+             )
+             WHERE id = $1;`,
+            [mp.project_id]
+        );
+    }
     await client.query(
         "UPDATE users SET mentor_id = NULL WHERE mentor_id = $1;",
         [targetUserId]
@@ -2945,6 +3205,13 @@ export const removeAdminTeamMember = async (req, res, next) => {
             await client.query(
                 "UPDATE tasks SET assigned_to = NULL, updated_at = NOW() WHERE project_id = $1 AND assigned_to = $2;",
                 [projectId, memberId]
+            );
+
+            await client.query(
+                `UPDATE member_removal_requests
+                 SET status = 'Approved', decided_by = $3, decided_at = NOW()
+                 WHERE project_id = $1 AND target_user_id = $2 AND status = 'Pending';`,
+                [projectId, memberId, req.user.id]
             );
 
             await client.query("COMMIT;");

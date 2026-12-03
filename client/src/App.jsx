@@ -24,6 +24,9 @@ import Notifications from "./pages/Notifications";
 import DeveloperAssist from "./pages/DeveloperAssist";
 import Profile from "./pages/Profile";
 import Leaderboard from "./pages/Leaderboard";
+import RequirementHub from "./pages/RequirementHub";
+import CalendarMeetingsPage from "./pages/CalendarMeetingsPage";
+import WeeklyUpdatesPage from "./pages/WeeklyUpdatesPage";
 
 // Admin Portal Pages
 import AdminOverview from "./pages/admin/AdminOverview";
@@ -152,6 +155,10 @@ function App() {
 
               {/* Shared Authenticated Utility Pages */}
               <Route path="/leaderboard" element={<Leaderboard />} />
+              <Route path="/calendar" element={<CalendarMeetingsPage />} />
+              <Route path="/weekly-updates" element={<WeeklyUpdatesPage />} />
+              <Route path="/requirements" element={<RequirementHub />} />
+              <Route path="/hardware" element={<Navigate to="/requirements" replace />} />
               <Route path="/notifications" element={<Notifications />} />
               <Route path="/profile" element={<Profile />} />
             </Route>

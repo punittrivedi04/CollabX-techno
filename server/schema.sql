@@ -58,6 +58,17 @@ CREATE TABLE IF NOT EXISTS project_members (
 );
 
 -- --------------------------------------------------------
+-- 3b. Project Mentors Table (Multi-Mentor Support)
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS project_mentors (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+    PRIMARY KEY (project_id, user_id)
+);
+
+-- --------------------------------------------------------
 -- 4. Tasks Table
 -- --------------------------------------------------------
 CREATE TABLE IF NOT EXISTS tasks (
@@ -155,6 +166,92 @@ CREATE TABLE IF NOT EXISTS project_stars (
     UNIQUE (project_id, user_id)
 );
 
+-- --------------------------------------------------------
+-- 11. Member Removal Requests (Leader Requests -> Mentor Approval)
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS member_removal_requests (
+    id SERIAL PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    target_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    requested_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    reason TEXT,
+    status VARCHAR(20) NOT NULL DEFAULT 'Pending',
+    decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    decision_note TEXT,
+    decided_at TIMESTAMP WITHOUT TIME ZONE,
+    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+);
+
+-- --------------------------------------------------------
+-- 12. Weekly Updates (Members & Mentors Collaborative Log)
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS weekly_updates (
+    id SERIAL PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    done_this_week TEXT NOT NULL,
+    planned_next_week TEXT,
+    blockers TEXT,
+    completion_pct INTEGER CHECK (completion_pct >= 0 AND completion_pct <= 100),
+    week_start DATE,
+    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+);
+
+-- --------------------------------------------------------
+-- 13. Project Meetings & Calendar Events (Mentor Organized)
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS project_meetings (
+    id SERIAL PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    description TEXT,
+    meeting_type VARCHAR(30) DEFAULT 'meeting',
+    scheduled_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+    duration_minutes INTEGER DEFAULT 30,
+    meeting_link TEXT,
+    location VARCHAR(200),
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    reminder_24h_sent BOOLEAN DEFAULT FALSE,
+    reminder_1h_sent BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+);
+
+-- --------------------------------------------------------
+-- 14. Hardware Requirements & Community Help Offers
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS hardware_requests (
+    id SERIAL PRIMARY KEY,
+    project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+    requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    requirement_type VARCHAR(30) DEFAULT 'Hardware',
+    category VARCHAR(60) DEFAULT 'Other',
+    quantity INTEGER DEFAULT 1,
+    urgency VARCHAR(20) DEFAULT 'Medium',
+    needed_by DATE,
+    description TEXT,
+    status VARCHAR(30) NOT NULL DEFAULT 'Open',
+    verification_status VARCHAR(30) DEFAULT 'Verified',
+    verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    verified_at TIMESTAMP WITHOUT TIME ZONE,
+    fulfilled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS hardware_offers (
+    id SERIAL PRIMARY KEY,
+    request_id INTEGER NOT NULL REFERENCES hardware_requests(id) ON DELETE CASCADE,
+    helper_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    offer_type VARCHAR(40) DEFAULT 'Lend',
+    message TEXT,
+    contact_info VARCHAR(200),
+    status VARCHAR(20) NOT NULL DEFAULT 'Pending',
+    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+);
+
 -- ========================================================
 -- Triggers & Stored Functions
 -- ========================================================
@@ -233,6 +330,13 @@ CREATE INDEX IF NOT EXISTS idx_project_stars_project ON project_stars (project_i
 CREATE INDEX IF NOT EXISTS idx_project_stars_user ON project_stars (user_id);
 CREATE INDEX IF NOT EXISTS idx_project_members_project_user ON project_members (project_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_project_members_user_id ON project_members (user_id);
+CREATE INDEX IF NOT EXISTS idx_project_mentors_project_user ON project_mentors (project_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_project_mentors_user_id ON project_mentors (user_id);
+CREATE INDEX IF NOT EXISTS idx_member_removal_project_status ON member_removal_requests (project_id, status);
+CREATE INDEX IF NOT EXISTS idx_weekly_updates_project_created ON weekly_updates (project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_project_meetings_project_scheduled ON project_meetings (project_id, scheduled_at ASC);
+CREATE INDEX IF NOT EXISTS idx_hardware_requests_status_created ON hardware_requests (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hardware_offers_request_id ON hardware_offers (request_id, created_at DESC);
 
 -- 3. Tasks Indexes (3)
 CREATE INDEX IF NOT EXISTS idx_tasks_project_status_assigned ON tasks (project_id, status, assigned_to);

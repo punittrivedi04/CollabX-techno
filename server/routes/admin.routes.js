@@ -13,6 +13,8 @@ import {
     getAdminTeams,
     getAdminTeamById,
     reassignProjectMentor,
+    addAdminProjectMentor,
+    removeAdminProjectMentor,
     transitionUserRole,
     getAdminAnnouncements,
     createAdminAnnouncement,
@@ -56,6 +58,8 @@ router.get("/teams/:projectId", getAdminTeamById);
 router.delete("/teams/:projectId", deleteAdminProject);
 router.delete("/projects/:projectId", deleteAdminProject);
 router.patch("/projects/:projectId/reassign-mentor", reassignProjectMentor);
+router.post("/projects/:projectId/mentors", addAdminProjectMentor);
+router.delete("/projects/:projectId/mentors/:mentorId", removeAdminProjectMentor);
 router.post("/teams/:projectId/members", addAdminTeamMember);
 router.delete("/teams/:projectId/members/:memberId", removeAdminTeamMember);
 

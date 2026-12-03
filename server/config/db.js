@@ -157,6 +157,62 @@ const SCHEMA_MIGRATION_QUERIES = [
     `UPDATE invitations
      SET status = 'Expired'
      WHERE status = 'Pending' AND expires_at IS NOT NULL AND expires_at < NOW();`,
+    // Multi-mentor join table + backfill from projects.mentor_id
+    `CREATE TABLE IF NOT EXISTS project_mentors (
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+        PRIMARY KEY (project_id, user_id)
+    );`,
+    `INSERT INTO project_mentors (project_id, user_id, created_at)
+     SELECT id, mentor_id, COALESCE(updated_at, created_at, NOW())
+     FROM projects
+     WHERE mentor_id IS NOT NULL
+     ON CONFLICT (project_id, user_id) DO NOTHING;`,
+    // Member Removal Approval Requests (Team Leader requests -> Mentor approves/rejects)
+    `CREATE TABLE IF NOT EXISTS member_removal_requests (
+        id SERIAL PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        target_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        requested_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        reason TEXT,
+        status VARCHAR(20) NOT NULL DEFAULT 'Pending',
+        decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        decision_note TEXT,
+        decided_at TIMESTAMP WITHOUT TIME ZONE,
+        created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    );`,
+    // Weekly Updates (Team Members + Mentors write access)
+    `CREATE TABLE IF NOT EXISTS weekly_updates (
+        id SERIAL PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        done_this_week TEXT NOT NULL,
+        planned_next_week TEXT,
+        blockers TEXT,
+        completion_pct INTEGER CHECK (completion_pct >= 0 AND completion_pct <= 100),
+        week_start DATE,
+        created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+        updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    );`,
+    // Project Meetings & Calendar Events
+    `CREATE TABLE IF NOT EXISTS project_meetings (
+        id SERIAL PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        title VARCHAR(200) NOT NULL,
+        description TEXT,
+        meeting_type VARCHAR(30) DEFAULT 'meeting',
+        scheduled_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+        duration_minutes INTEGER DEFAULT 30,
+        meeting_link TEXT,
+        location VARCHAR(200),
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        reminder_24h_sent BOOLEAN DEFAULT FALSE,
+        reminder_1h_sent BOOLEAN DEFAULT FALSE,
+        created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+        updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    );`,
 ];
 
 const PERFORMANCE_INDEX_QUERIES = [
@@ -172,6 +228,8 @@ const PERFORMANCE_INDEX_QUERIES = [
     "CREATE INDEX IF NOT EXISTS idx_project_stars_user ON project_stars (user_id);",
     "CREATE INDEX IF NOT EXISTS idx_project_members_project_user ON project_members (project_id, user_id);",
     "CREATE INDEX IF NOT EXISTS idx_project_members_user_id ON project_members (user_id);",
+    "CREATE INDEX IF NOT EXISTS idx_project_mentors_project_user ON project_mentors (project_id, user_id);",
+    "CREATE INDEX IF NOT EXISTS idx_project_mentors_user_id ON project_mentors (user_id);",
 
     // Tasks indexes
     "CREATE INDEX IF NOT EXISTS idx_tasks_project_status_assigned ON tasks (project_id, status, assigned_to);",
@@ -201,7 +259,118 @@ const PERFORMANCE_INDEX_QUERIES = [
     "CREATE INDEX IF NOT EXISTS idx_invitations_project_status ON invitations (project_id, status);",
     "CREATE INDEX IF NOT EXISTS idx_invitations_email_status ON invitations (LOWER(recipient_email), status);",
     "CREATE INDEX IF NOT EXISTS idx_invitations_token ON invitations (token);",
+    "CREATE INDEX IF NOT EXISTS idx_member_removal_project_status ON member_removal_requests (project_id, status);",
+    "CREATE INDEX IF NOT EXISTS idx_weekly_updates_project_created ON weekly_updates (project_id, created_at DESC);",
+    "CREATE INDEX IF NOT EXISTS idx_project_meetings_project_scheduled ON project_meetings (project_id, scheduled_at ASC);",
 ];
+
+let collaborationTablesPromise = null;
+
+export const ensureCollaborationTables = async () => {
+    if (collaborationTablesPromise) return collaborationTablesPromise;
+
+    collaborationTablesPromise = (async () => {
+        const queries = [
+            `CREATE TABLE IF NOT EXISTS project_mentors (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+                PRIMARY KEY (project_id, user_id)
+            );`,
+            `INSERT INTO project_mentors (project_id, user_id, created_at)
+             SELECT id, mentor_id, COALESCE(updated_at, created_at, NOW())
+             FROM projects
+             WHERE mentor_id IS NOT NULL
+             ON CONFLICT (project_id, user_id) DO NOTHING;`,
+            "CREATE INDEX IF NOT EXISTS idx_project_mentors_project_user ON project_mentors (project_id, user_id);",
+            "CREATE INDEX IF NOT EXISTS idx_project_mentors_user_id ON project_mentors (user_id);",
+            `CREATE TABLE IF NOT EXISTS member_removal_requests (
+                id SERIAL PRIMARY KEY,
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                target_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                requested_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                reason TEXT,
+                status VARCHAR(20) NOT NULL DEFAULT 'Pending',
+                decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                decision_note TEXT,
+                decided_at TIMESTAMP WITHOUT TIME ZONE,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );`,
+            `CREATE TABLE IF NOT EXISTS weekly_updates (
+                id SERIAL PRIMARY KEY,
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                done_this_week TEXT NOT NULL,
+                planned_next_week TEXT,
+                blockers TEXT,
+                completion_pct INTEGER CHECK (completion_pct >= 0 AND completion_pct <= 100),
+                week_start DATE,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+                updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );`,
+            `CREATE TABLE IF NOT EXISTS project_meetings (
+                id SERIAL PRIMARY KEY,
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                title VARCHAR(200) NOT NULL,
+                description TEXT,
+                meeting_type VARCHAR(30) DEFAULT 'meeting',
+                scheduled_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+                duration_minutes INTEGER DEFAULT 30,
+                meeting_link TEXT,
+                location VARCHAR(200),
+                created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                reminder_24h_sent BOOLEAN DEFAULT FALSE,
+                reminder_1h_sent BOOLEAN DEFAULT FALSE,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+                updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );`,
+            `CREATE TABLE IF NOT EXISTS hardware_requests (
+                id SERIAL PRIMARY KEY,
+                project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+                requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title VARCHAR(200) NOT NULL,
+                category VARCHAR(60) DEFAULT 'Other',
+                quantity INTEGER DEFAULT 1,
+                urgency VARCHAR(20) DEFAULT 'Medium',
+                needed_by DATE,
+                description TEXT,
+                status VARCHAR(30) NOT NULL DEFAULT 'Open',
+                fulfilled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+                updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );`,
+            `CREATE TABLE IF NOT EXISTS hardware_offers (
+                id SERIAL PRIMARY KEY,
+                request_id INTEGER NOT NULL REFERENCES hardware_requests(id) ON DELETE CASCADE,
+                helper_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                offer_type VARCHAR(40) DEFAULT 'Lend',
+                message TEXT,
+                contact_info VARCHAR(200),
+                status VARCHAR(20) NOT NULL DEFAULT 'Pending',
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );`,
+            "ALTER TABLE hardware_requests ADD COLUMN IF NOT EXISTS requirement_type VARCHAR(30) DEFAULT 'Hardware';",
+            "ALTER TABLE hardware_requests ADD COLUMN IF NOT EXISTS verification_status VARCHAR(30) DEFAULT 'Verified';",
+            "ALTER TABLE hardware_requests ADD COLUMN IF NOT EXISTS verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL;",
+            "ALTER TABLE hardware_requests ADD COLUMN IF NOT EXISTS verified_at TIMESTAMP WITHOUT TIME ZONE;",
+            "CREATE INDEX IF NOT EXISTS idx_member_removal_project_status ON member_removal_requests (project_id, status);",
+            "CREATE INDEX IF NOT EXISTS idx_weekly_updates_project_created ON weekly_updates (project_id, created_at DESC);",
+            "CREATE INDEX IF NOT EXISTS idx_project_meetings_project_scheduled ON project_meetings (project_id, scheduled_at ASC);",
+            "CREATE INDEX IF NOT EXISTS idx_hardware_requests_status_created ON hardware_requests (status, created_at DESC);",
+            "CREATE INDEX IF NOT EXISTS idx_hardware_requests_verify_status ON hardware_requests (verification_status, created_at DESC);",
+            "CREATE INDEX IF NOT EXISTS idx_hardware_offers_request_id ON hardware_offers (request_id, created_at DESC);",
+        ];
+        for (const sql of queries) {
+            await pool.query(sql);
+        }
+    })().catch((err) => {
+        collaborationTablesPromise = null;
+        throw err;
+    });
+
+    return collaborationTablesPromise;
+};
 
 export const ensureSchemaMigrations = async () => {
     for (const sql of SCHEMA_MIGRATION_QUERIES) {

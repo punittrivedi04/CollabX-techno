@@ -25,6 +25,9 @@ import {
   BarChart3,
   Trophy,
   ChevronsLeftRight,
+  Boxes,
+  CalendarDays,
+  ClipboardList,
 } from "lucide-react";
 
 import { useAuth } from "../context/AuthContext";
@@ -44,6 +47,9 @@ const studentRailLinks = [
   { name: "My Tasks", path: "/tasks", icon: CheckSquare },
   { name: "Messages", path: "/chat", icon: MessageSquare },
   { name: "Team", path: "/team", icon: Users },
+  { name: "Calendar & Meetings", path: "/calendar", icon: CalendarDays },
+  { name: "Weekly Updates", path: "/weekly-updates", icon: ClipboardList },
+  { name: "Requirement Hub", path: "/requirements", icon: Boxes },
   { name: "Activity", path: "/activity", icon: Activity },
   { name: "Developer Assist", path: "/developer-assist", icon: Code2 },
   { name: "Profile & Settings", path: "/profile", icon: Settings },
@@ -55,6 +61,9 @@ const adminRailLinks = [
   { name: "Students", path: "/admin/students", icon: GraduationCap },
   { name: "Mentors", path: "/admin/mentors", icon: Award },
   { name: "Teams & Projects", path: "/admin/teams", icon: FolderKanban },
+  { name: "Calendar & Meetings", path: "/calendar", icon: CalendarDays },
+  { name: "Weekly Updates", path: "/weekly-updates", icon: ClipboardList },
+  { name: "Requirement Hub", path: "/requirements", icon: Boxes },
   { name: "Role Management", path: "/admin/roles", icon: UserCog },
   {
     name: "Announcements & Logs",
@@ -70,6 +79,9 @@ const mentorRailLinks = [
   { name: "Leaderboard", path: "/leaderboard", icon: Trophy },
   { name: "My Students", path: "/mentor/students", icon: GraduationCap },
   { name: "My Teams", path: "/mentor/teams", icon: FolderKanban },
+  { name: "Calendar & Meetings", path: "/calendar", icon: CalendarDays },
+  { name: "Weekly Updates", path: "/weekly-updates", icon: ClipboardList },
+  { name: "Requirement Hub", path: "/requirements", icon: Boxes },
   { name: "Tasks", path: "/mentor/tasks", icon: CheckSquare },
   { name: "Announcements", path: "/mentor/announcements", icon: Megaphone },
   { name: "Official Chat", path: "/chat", icon: MessageSquare },
@@ -81,6 +93,9 @@ const directorRailLinks = [
   { name: "Students", path: "/director/students", icon: GraduationCap },
   { name: "Leaderboard", path: "/leaderboard", icon: Trophy },
   { name: "Institute Reports", path: "/director/reports", icon: BarChart3 },
+  { name: "Calendar & Meetings", path: "/calendar", icon: CalendarDays },
+  { name: "Weekly Updates", path: "/weekly-updates", icon: ClipboardList },
+  { name: "Requirement Hub", path: "/requirements", icon: Boxes },
   { name: "Profile & Settings", path: "/profile", icon: Settings },
 ];
 
@@ -88,6 +103,10 @@ function resolvePageTitle(pathname) {
   const exactTitles = {
     "/dashboard": "OVERVIEW",
     "/leaderboard": "COLLEGE LEADERBOARD",
+    "/calendar": "CALENDAR & MEETINGS",
+    "/weekly-updates": "WEEKLY UPDATES",
+    "/requirements": "REQUIREMENT HUB",
+    "/hardware": "REQUIREMENT HUB",
     "/projects": "PROJECTS",
     "/tasks": "MY TASKS",
     "/chat": "MESSAGES",
@@ -581,8 +600,8 @@ export default function DashboardLayout() {
                 aria-label="New Project"
                 title="New Project"
                 className={`flex cursor-pointer items-center rounded-full bg-[#141A17] text-xs font-extrabold text-[#BEF264] transition hover:bg-[#1E6B4B] hover:text-white ${dockExpanded
-                    ? "w-full justify-center gap-2 px-3 py-2"
-                    : "h-9 w-9 justify-center"
+                  ? "w-full justify-center gap-2 px-3 py-2"
+                  : "h-9 w-9 justify-center"
                   }`}
               >
                 <Plus size={16} strokeWidth={2} />
@@ -596,8 +615,8 @@ export default function DashboardLayout() {
               aria-label="Sign Out"
               title="Sign Out"
               className={`flex cursor-pointer items-center rounded-full border border-[#D4DFD7] bg-[#EFF4F0] text-xs font-bold text-[#5C6B66] transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 ${dockExpanded
-                  ? "w-full justify-center gap-2 px-3 py-2"
-                  : "h-9 w-9 justify-center"
+                ? "w-full justify-center gap-2 px-3 py-2"
+                : "h-9 w-9 justify-center"
                 }`}
             >
               <LogOut size={15} strokeWidth={1.85} />

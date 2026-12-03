@@ -1,7 +1,8 @@
-import pool from "../config/db.js";
+import pool, { ensureCollaborationTables } from "../config/db.js";
 import { formatTask, parsePositiveInt, pickAllowedFields, isPresentHttpUrl } from "../utils/formatters.js";
 import { readCache, invalidateAllCaches } from "../utils/microCache.js";
 import { isDirector } from "../middleware/directorGuard.js";
+import { isUserProjectMentor } from "../utils/projectMentors.js";
 
 const VALID_STATUSES = ["Todo", "In Progress", "In Review", "Completed"];
 const VALID_PRIORITIES = ["Low", "Medium", "High"];
@@ -87,7 +88,7 @@ const hasTaskAccess = async (task, user) => {
         }
     }
 
-    if (ownerId === userId || mentorId === userId) {
+    if (ownerId === userId || mentorId === userId || (await isUserProjectMentor(projectId, userId))) {
         return true;
     }
 
@@ -232,7 +233,9 @@ export const createTask = async (req, res, next) => {
             });
         }
         const isOwner = Number(project.owner_id) === Number(userId);
-        const isMentor = Number(project.mentor_id) === Number(userId);
+        const isMentor =
+            Number(project.mentor_id) === Number(userId) ||
+            (await isUserProjectMentor(projId, userId));
 
         if (!isAdmin && !isOwner && !isMentor) {
             const memberCheck = await pool.query(
@@ -253,6 +256,7 @@ export const createTask = async (req, res, next) => {
                  WHERE u.id = $1 AND u.is_active = TRUE
                    AND (
                        $1 = $2 OR $1 = $3 OR
+                       EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = $4 AND pmn.user_id = $1) OR
                        EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = $4 AND pm.user_id = $1)
                    );`,
                 [assigneeId, project.owner_id, project.mentor_id, projId]
@@ -340,6 +344,7 @@ export const createTask = async (req, res, next) => {
 // 2. GET TASKS (Strict Isolation + Bounded 3s Micro Cache)
 export const getTasks = async (req, res, next) => {
     try {
+        await ensureCollaborationTables();
         const userId = req.user.id;
         const role = String(req.user.role || "student").toLowerCase().trim();
         const isAdmin = role === "admin" || role === "coordinator";
@@ -363,6 +368,7 @@ export const getTasks = async (req, res, next) => {
                      WHERE p.id = $1 AND (
                          p.owner_id = $2 OR
                          p.mentor_id = $2 OR
+                         EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $2) OR
                          EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $2)
                      );`,
                     [parsedProjectId, userId]
@@ -392,6 +398,7 @@ export const getTasks = async (req, res, next) => {
                     $1::boolean = TRUE OR
                     p.owner_id = $2 OR
                     p.mentor_id = $2 OR
+                    p.id IN (SELECT project_id FROM project_mentors WHERE user_id = $2) OR
                     p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
                 )
                 AND ($1::boolean = TRUE OR p.status != 'Archived' OR p.status IS NULL)
@@ -537,7 +544,9 @@ export const updateTask = async (req, res, next) => {
         }
         const isAdmin = role === "admin" || role === "coordinator";
         const isOwner = Number(existingTask.project_owner_id) === userId;
-        const isMentor = Number(existingTask.project_mentor_id) === userId;
+        const isMentor =
+            Number(existingTask.project_mentor_id) === userId ||
+            (await isUserProjectMentor(existingTask.project_id, userId));
 
         let isLeader = isOwner;
         if (!isLeader && !isAdmin && !isMentor) {
@@ -613,6 +622,7 @@ export const updateTask = async (req, res, next) => {
                      WHERE u.id = $1 AND u.is_active = TRUE
                        AND (
                            $1 = $2 OR $1 = $3 OR
+                           EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = $4 AND pmn.user_id = $1) OR
                            EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = $4 AND pm.user_id = $1)
                        );`,
                     [parsedAssignee, existingTask.project_owner_id, existingTask.project_mentor_id, existingTask.project_id]
@@ -738,7 +748,9 @@ export const deleteTask = async (req, res, next) => {
         }
         const isAdmin = role === "admin" || role === "coordinator";
         const isOwner = Number(existingTask.project_owner_id) === userId;
-        const isMentor = Number(existingTask.project_mentor_id) === userId;
+        const isMentor =
+            Number(existingTask.project_mentor_id) === userId ||
+            (await isUserProjectMentor(existingTask.project_id, userId));
 
         let isLeader = isOwner;
         if (!isLeader && !isAdmin && !isMentor) {

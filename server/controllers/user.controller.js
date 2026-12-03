@@ -39,6 +39,7 @@ export const getUserProfile = async (req, res, next) => {
             : `(
                 p.owner_id = $1
                 OR p.mentor_id = $1
+                OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1)
                 OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1)
                ) AND (p.status != 'Archived' OR p.status IS NULL)`;
         const scopeParams = hasOversight ? [] : [userId];

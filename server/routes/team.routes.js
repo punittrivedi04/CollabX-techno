@@ -10,12 +10,13 @@ import {
     acceptInvitationByToken,
     rejectInvitation,
     removeTeamMember,
+    cancelRemovalRequest,
     removeProjectMentor,
     leaveProject,
     transferOwnership,
 } from "../controllers/team.controller.js";
 
-import protect from "../middleware/auth.middleware.js";
+import protect, { authorize } from "../middleware/auth.middleware.js";
 import { blockDirectorMutations } from "../middleware/directorGuard.js";
 import { requireProjectLeader, requireProjectMember, requireProjectMentorOrLeader } from "../middleware/ownershipGuard.js";
 
@@ -38,7 +39,9 @@ router.delete("/:projectId/invitations/:invitationId", cancelInvitation);
 
 // Membership management
 router.delete("/:projectId/members/:memberId", requireProjectLeader("projectId"), removeTeamMember);
-router.delete("/:projectId/mentor", requireProjectLeader("projectId"), removeProjectMentor);
+router.delete("/:projectId/removal-requests/:requestId", requireProjectLeader("projectId"), cancelRemovalRequest);
+router.delete("/:projectId/mentor", authorize("admin"), removeProjectMentor);
+router.delete("/:projectId/mentor/:mentorId", authorize("admin"), removeProjectMentor);
 router.post("/:projectId/leave", leaveProject);
 router.patch("/:projectId/transfer-ownership", requireProjectMentorOrLeader("projectId"), transferOwnership);
 

@@ -39,6 +39,30 @@ const attachNotificationBridge = (socketInstance) => {
             })
         );
     });
+
+    socketInstance.on("collabx_weekly_updates_updated", (detail) => {
+        window.dispatchEvent(
+            new CustomEvent("collabx_weekly_updates_updated", {
+                detail,
+            })
+        );
+    });
+
+    socketInstance.on("collabx_meetings_updated", (detail) => {
+        window.dispatchEvent(
+            new CustomEvent("collabx_meetings_updated", {
+                detail,
+            })
+        );
+    });
+
+    socketInstance.on("collabx_hardware_updated", (detail) => {
+        window.dispatchEvent(
+            new CustomEvent("collabx_hardware_updated", {
+                detail,
+            })
+        );
+    });
 };
 
 export const connectSocket = (token) => {
@@ -67,7 +91,7 @@ export const connectSocket = (token) => {
         reconnection: true,
         reconnectionAttempts: 20,
         reconnectionDelay: 1000,
-        transports: ["websocket", "polling"],
+        transports: ["polling", "websocket"],
     });
 
     attachNotificationBridge(socket);

@@ -76,9 +76,17 @@ export const safeUser = (user) => {
     };
 };
 
-export const formatProject = (p, members = [], owner = null) => {
+export const formatProject = (p, members = [], owner = null, mentors = null) => {
     if (!p) return null;
     const ownerObj = owner || p.owner || (p.owner_id ? { id: p.owner_id, _id: p.owner_id, name: p.owner_name || "Lead", email: p.owner_email || "" } : null);
+    const mentorList = Array.isArray(mentors)
+        ? mentors
+        : Array.isArray(p.mentors)
+            ? p.mentors
+            : p.mentor_id
+                ? [{ id: p.mentor_id, _id: p.mentor_id, name: p.mentor_name || "Faculty Mentor", email: p.mentor_email || "" }]
+                : [];
+    const primaryMentor = mentorList[0] || p.mentor || null;
     // Ensure owner is NEVER duplicated in members list
     const cleanMembers = (members || []).filter((m) => {
         const memberId = m?.id ?? m?._id ?? m;
@@ -116,7 +124,9 @@ export const formatProject = (p, members = [], owner = null) => {
         progress: progressVal,
         deadline: p.deadline || null,
         owner_id: p.owner_id,
-        mentor_id: p.mentor_id || null,
+        mentor_id: p.mentor_id || primaryMentor?.id || null,
+        mentor: primaryMentor,
+        mentors: mentorList,
         owner: ownerObj,
         members: cleanMembers,
         teamMembers: cleanMembers,

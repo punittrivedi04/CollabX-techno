@@ -1,4 +1,4 @@
-import pool from "../config/db.js";
+import pool, { ensureCollaborationTables } from "../config/db.js";
 import { formatProject, parsePositiveInt, isSafeHttpUrl, isPresentHttpUrl, pickAllowedFields } from "../utils/formatters.js";
 import { getEffectiveRole } from "../middleware/auth.middleware.js";
 import { isDirector } from "../middleware/directorGuard.js";
@@ -6,6 +6,12 @@ import { readCache, invalidateAllCaches } from "../utils/microCache.js";
 import logActivity from "../utils/activityLogger.js";
 import { purgeProjectAndDependents } from "../utils/projectCleanup.js";
 import { createAndSendStudentInvitation } from "../utils/inviteHelper.js";
+import {
+    addProjectMentorRecord,
+    getProjectMentors,
+    getProjectMentorsMap,
+    isUserProjectMentor,
+} from "../utils/projectMentors.js";
 
 const VALID_STATUSES = ["Planning", "In Progress", "Completed", "On Hold", "Archived"];
 const VALID_PRIORITIES = ["Low", "Medium", "High"];
@@ -257,6 +263,14 @@ export const createProject = async (req, res, next) => {
         ]);
 
         const project = insertRes.rows[0];
+
+        if (assignedMentorId) {
+            await addProjectMentorRecord({
+                projectId: project.id,
+                mentorId: assignedMentorId,
+                addedBy: req.user.id,
+            });
+        }
 
         // If teamMembers provided (array of user IDs), validate active eligible students.
         // For mentors: NEVER force-add unconsented students into project_members; send Pending invitations instead.
@@ -584,6 +598,7 @@ export const createProject = async (req, res, next) => {
 // 2. GET PROJECTS (Strict Project Isolation + Bounded 3s Micro Cache)
 export const getProjects = async (req, res, next) => {
     try {
+        await ensureCollaborationTables();
         const userId = req.user.id;
         const role = String(req.user.role || "student").toLowerCase().trim();
         const isDirectorUser = role === "director" || isDirector(req.user);
@@ -615,6 +630,7 @@ export const getProjects = async (req, res, next) => {
                     WHERE (
                         p.owner_id = $1 
                         OR p.mentor_id = $1 
+                        OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1)
                         OR p.id IN (SELECT project_id FROM project_members WHERE user_id = $1)
                     )
                     AND (p.status != 'Archived' OR p.status IS NULL)
@@ -627,12 +643,15 @@ export const getProjects = async (req, res, next) => {
             if (projects.length === 0) return [];
 
             const projectIds = projects.map((p) => p.id);
-            const membersRes = await pool.query(`
-                SELECT pm.project_id, pm.role, u.id, u.name, u.email, u.roll_no
-                FROM project_members pm
-                JOIN users u ON pm.user_id = u.id
-                WHERE pm.project_id = ANY($1);
-            `, [projectIds]);
+            const [membersRes, mentorsMap] = await Promise.all([
+                pool.query(`
+                    SELECT pm.project_id, pm.role, u.id, u.name, u.email, u.roll_no
+                    FROM project_members pm
+                    JOIN users u ON pm.user_id = u.id
+                    WHERE pm.project_id = ANY($1);
+                `, [projectIds]),
+                getProjectMentorsMap(projectIds),
+            ]);
 
             const membersByProject = new Map();
             for (const m of membersRes.rows) {
@@ -659,7 +678,7 @@ export const getProjects = async (req, res, next) => {
                     email: p.owner_email || "",
                 } : null;
 
-                return formatProject(p, cleanMembers, ownerObj);
+                return formatProject(p, cleanMembers, ownerObj, mentorsMap.get(p.id) || []);
             });
         });
 
@@ -714,7 +733,9 @@ export const getProjectById = async (req, res, next) => {
         );
         const isMember = memberCheck.rows.length > 0;
         const isOwner = Number(project.owner_id) === Number(userId);
-        const isMentor = Number(project.mentor_id) === Number(userId);
+        const isMentor =
+            Number(project.mentor_id) === Number(userId) ||
+            (await isUserProjectMentor(projectId, userId));
 
         if (!isAdmin && !isDirectorUser && !isOwner && !isMember && !isMentor) {
             return res.status(403).json({
@@ -731,12 +752,15 @@ export const getProjectById = async (req, res, next) => {
             });
         }
 
-        const membersRes = await pool.query(`
-            SELECT pm.role, u.id, u.name, u.email, u.roll_no
-            FROM project_members pm
-            JOIN users u ON pm.user_id = u.id
-            WHERE pm.project_id = $1;
-        `, [projectId]);
+        const [membersRes, projectMentors] = await Promise.all([
+            pool.query(`
+                SELECT pm.role, u.id, u.name, u.email, u.roll_no
+                FROM project_members pm
+                JOIN users u ON pm.user_id = u.id
+                WHERE pm.project_id = $1;
+            `, [projectId]),
+            getProjectMentors(projectId),
+        ]);
 
         const rawMembers = membersRes.rows.map((m) => ({
             id: m.id,
@@ -758,7 +782,7 @@ export const getProjectById = async (req, res, next) => {
 
         return res.status(200).json({
             success: true,
-            project: formatProject(project, cleanMembers, ownerObj),
+            project: formatProject(project, cleanMembers, ownerObj, projectMentors),
         });
     } catch (error) {
         next(error);

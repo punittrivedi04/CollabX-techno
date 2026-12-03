@@ -1,9 +1,21 @@
 import express from "express";
-import { getProjectActivities, getAuthAuditLogs } from "../controllers/activity.controller.js";
+import { getAllActivities, getProjectActivities, getAuthAuditLogs } from "../controllers/activity.controller.js";
 import protect, { authorize } from "../middleware/auth.middleware.js";
 import { requireProjectMember } from "../middleware/ownershipGuard.js";
 
 const router = express.Router();
+
+router.get(
+    "/",
+    protect,
+    getAllActivities
+);
+
+router.get(
+    "/all",
+    protect,
+    getAllActivities
+);
 
 router.get(
     "/auth-logs",

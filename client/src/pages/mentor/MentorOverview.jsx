@@ -21,6 +21,7 @@ import {
 
 import api from "../../services/api";
 import MentorCreateProjectModal from "../../components/portal/MentorCreateProjectModal";
+import { formatLocalDateTime } from "../../utils/formatTime";
 import {
   calculateProjectProgress,
   formatDate,
@@ -54,6 +55,9 @@ function NeutralBadge({ children, className = "" }) {
 export default function MentorOverview() {
   const [data, setData] = useState(null);
   const [invitations, setInvitations] = useState([]);
+  const [removalRequests, setRemovalRequests] = useState([]);
+  const [upcomingMeetings, setUpcomingMeetings] = useState([]);
+  const [processingRemovalId, setProcessingRemovalId] = useState(null);
   const [processingInvId, setProcessingInvId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -66,17 +70,33 @@ export default function MentorOverview() {
     else setLoading(true);
     setError("");
     try {
-      const [overviewRes, invRes] = await Promise.all([
+      const [overviewRes, invRes, remRes, mtgRes] = await Promise.all([
         api.get("/mentor/overview"),
         api
           .get("/mentor/invitations")
           .catch(() => ({ data: { invitations: [] } })),
+        api
+          .get("/mentor/removal-requests")
+          .catch(() => ({ data: { requests: [] } })),
+        api
+          .get("/meetings")
+          .catch(() => ({ data: { meetings: [] } })),
       ]);
       setData(overviewRes.data?.data || overviewRes.data || null);
       setInvitations(
         Array.isArray(invRes.data?.invitations || invRes.data?.data)
           ? invRes.data?.invitations || invRes.data?.data
           : [],
+      );
+      setRemovalRequests(
+        Array.isArray(remRes.data?.requests) ? remRes.data.requests : [],
+      );
+      const rawMtgs = Array.isArray(mtgRes.data?.meetings)
+        ? mtgRes.data.meetings
+        : [];
+      const nowMs = Date.now();
+      setUpcomingMeetings(
+        rawMtgs.filter((m) => new Date(m.scheduledAt).getTime() >= nowMs - 300000),
       );
     } catch (err) {
       setError(getErrorMessage(err, "Unable to load mentor overview."));
@@ -85,6 +105,24 @@ export default function MentorOverview() {
       setRefreshing(false);
     }
   }, []);
+
+  const handleDecideRemoval = async (reqItem, decision) => {
+    setProcessingRemovalId(reqItem.id);
+    setError("");
+    setSuccess("");
+    try {
+      const res = await api.patch(
+        `/mentor/teams/${reqItem.projectId}/removal-requests/${reqItem.id}`,
+        { decision },
+      );
+      setSuccess(res.data?.message || "Removal request decision saved.");
+      await load(true);
+    } catch (err) {
+      setError(getErrorMessage(err, "Failed to process removal request."));
+    } finally {
+      setProcessingRemovalId(null);
+    }
+  };
 
   const handleRespondInvitation = async (invitationId, action) => {
     setProcessingInvId(invitationId);
@@ -96,9 +134,9 @@ export default function MentorOverview() {
       );
       setSuccess(
         res.data?.message ||
-          (action === "accept"
-            ? "Mentor invitation accepted! The team is now assigned to you."
-            : "Mentor invitation declined."),
+        (action === "accept"
+          ? "Mentor invitation accepted! The team is now assigned to you."
+          : "Mentor invitation declined."),
       );
       await load(true);
     } catch (err) {
@@ -332,6 +370,63 @@ export default function MentorOverview() {
             </SectionCard>
           )}
 
+          {/* Pending Member Removal Requests */}
+          {removalRequests.length > 0 && (
+            <SectionCard
+              title={`Pending Member Removal Requests (${removalRequests.length})`}
+              subtitle="Team leaders requested your mentor permission before removing students."
+              className="border-amber-300 bg-amber-50/50 dark:!border-amber-800/50 dark:!bg-amber-950/20"
+            >
+              <div className="space-y-3">
+                {removalRequests.map((reqItem) => {
+                  const busyReq = processingRemovalId === reqItem.id;
+                  return (
+                    <div
+                      key={reqItem.id}
+                      className="flex flex-col justify-between gap-3 rounded-xl border border-amber-200 bg-white p-4 dark:border-amber-900/40 dark:bg-[#08080A] sm:flex-row sm:items-center"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-extrabold text-neutral-950 dark:text-white">
+                          Remove {reqItem.targetUser?.name || "Student"} from{" "}
+                          <Link
+                            to={`/mentor/teams/${reqItem.projectId}`}
+                            className="underline"
+                          >
+                            {reqItem.projectTitle || `Project #${reqItem.projectId}`}
+                          </Link>
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-neutral-600 dark:text-neutral-400">
+                          Requested by {reqItem.requestedBy?.name || "Team Leader"}
+                          {reqItem.reason ? ` · "${reqItem.reason}"` : ""}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busyReq}
+                          onClick={() => handleDecideRemoval(reqItem, "approve")}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                        >
+                          <Check size={13} />
+                          <span>Approve</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyReq}
+                          onClick={() => handleDecideRemoval(reqItem, "reject")}
+                          className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-xs`}
+                        >
+                          <X size={13} />
+                          <span>Reject</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </SectionCard>
+          )}
+
           {/* Active Teams + Upcoming Deadlines */}
           <div className="grid gap-6 xl:grid-cols-3">
             <SectionCard
@@ -538,6 +633,41 @@ export default function MentorOverview() {
             </SectionCard>
           </div>
 
+          {/* Upcoming Scheduled Meetings */}
+          <SectionCard
+            title={`Upcoming Scheduled Meetings (${upcomingMeetings.length})`}
+            subtitle="Meetings organized across your mentored teams"
+            className="dark:!border-white/12 dark:!bg-[#08080A]"
+          >
+            {upcomingMeetings.length === 0 ? (
+              <EmptyState
+                icon={CalendarClock}
+                title="No upcoming meetings scheduled"
+                description="Open any team page to organize a meeting on its Calendar."
+              />
+            ) : (
+              <div className="divide-y divide-black/10 dark:divide-white/10">
+                {upcomingMeetings.slice(0, 6).map((mtg) => (
+                  <Link
+                    key={mtg.id}
+                    to={`/mentor/teams/${mtg.projectId}`}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0 hover:opacity-85"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-neutral-950 dark:text-white">
+                        {mtg.title}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                        {mtg.projectTitle} · {formatLocalDateTime(mtg.scheduledAt)} ({mtg.durationMinutes}m)
+                      </p>
+                    </div>
+                    <NeutralBadge>Open Team →</NeutralBadge>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </SectionCard>
+
           {/* Recent Team Activities */}
           <SectionCard
             title="Recent Team Activities"
@@ -579,7 +709,7 @@ export default function MentorOverview() {
         onCreated={(createdProject, message) => {
           setSuccess(
             message ||
-              `Project "${createdProject?.title || "New Project"}" created and Team Leader assigned.`,
+            `Project "${createdProject?.title || "New Project"}" created and Team Leader assigned.`,
           );
           load(true);
         }}

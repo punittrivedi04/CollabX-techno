@@ -643,7 +643,14 @@ export const getProjectStarsBreakdown = async (req, res, next) => {
 
         if (!project.is_on_leaderboard && !isOversight) {
             const isOwner = currentUserId && Number(project.owner_id) === currentUserId;
-            const isMentor = currentUserId && Number(project.mentor_id) === currentUserId;
+            let isMentor = currentUserId && Number(project.mentor_id) === currentUserId;
+            if (!isMentor && currentUserId) {
+                const mRes = await pool.query(
+                    "SELECT 1 FROM project_mentors WHERE project_id = $1 AND user_id = $2 LIMIT 1;",
+                    [projectId, currentUserId]
+                );
+                isMentor = mRes.rows.length > 0;
+            }
             let isMember = false;
             if (!isOwner && !isMentor && currentUserId) {
                 const memRes = await pool.query(

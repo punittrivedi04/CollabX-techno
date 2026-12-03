@@ -418,6 +418,17 @@ export default function MentorTeams() {
                           {t.memberCount ?? 0} student(s)
                         </span>
                       </div>
+                      {Array.isArray(t.mentors) && t.mentors.length > 0 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-neutral-500 dark:text-neutral-400">
+                            <Award size={13} strokeWidth={1.85} />
+                            <span>Mentors ({t.mentors.length})</span>
+                          </span>
+                          <span className="truncate font-bold text-[#0F172A] dark:text-white">
+                            {t.mentors.map((m) => m.name).join(", ")}
+                          </span>
+                        </div>
+                      )}
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-neutral-500 dark:text-neutral-400">
                           <CalendarClock size={13} strokeWidth={1.85} />

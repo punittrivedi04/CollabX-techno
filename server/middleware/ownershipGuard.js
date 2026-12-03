@@ -11,6 +11,7 @@ import { parsePositiveInt } from "../utils/formatters.js";
 import { projectAccessCache } from "../utils/microCache.js";
 import { getEffectiveRole } from "./auth.middleware.js";
 import { isDirector } from "./directorGuard.js";
+import { isUserProjectMentor } from "../utils/projectMentors.js";
 
 /**
  * Guard that strictly requires the user to hold one of the specified roles.
@@ -120,7 +121,13 @@ export const requireProjectMember = (paramKey = "id") => {
 
             const userId = Number(req.user.id);
             const isOwner = Number(project.owner_id) === userId;
-            const isMentor = Number(project.mentor_id) === userId;
+            let isMentor = Number(project.mentor_id) === userId;
+
+            if (!isOwner && !isMentor) {
+                isMentor = await projectAccessCache.getOrSet(`pmentor:${projectId}:${userId}`, () =>
+                    isUserProjectMentor(projectId, userId)
+                );
+            }
 
             if (isOwner || isMentor) {
                 req.project = project;
@@ -180,7 +187,13 @@ export const requireProjectMentorOrLeader = (paramKey = "id") => {
 
             const userId = Number(req.user.id);
             const isOwner = Number(project.owner_id) === userId;
-            const isMentor = Number(project.mentor_id) === userId;
+            let isMentor = Number(project.mentor_id) === userId;
+
+            if (!isOwner && !isMentor) {
+                isMentor = await projectAccessCache.getOrSet(`pmentor:${projectId}:${userId}`, () =>
+                    isUserProjectMentor(projectId, userId)
+                );
+            }
 
             if (!isOwner && !isMentor) {
                 return res.status(403).json({

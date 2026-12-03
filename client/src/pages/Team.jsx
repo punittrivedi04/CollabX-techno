@@ -26,6 +26,7 @@ import { useAuth } from "../context/AuthContext";
 import { getSocket } from "../services/socket";
 import SearchableSelect from "../components/portal/SearchableSelect";
 import PendingInvitationsBanner from "../components/portal/PendingInvitationsBanner";
+import { Modal, portalPrimaryBtnClass, portalSecondaryBtnClass } from "../components/portal/PortalUI";
 import { formatLocalDate, parseTimestamp } from "../utils/formatTime";
 
 const getError = (error) =>
@@ -72,6 +73,9 @@ export default function Team() {
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [removalTarget, setRemovalTarget] = useState(null);
+  const [removalReason, setRemovalReason] = useState("");
+  const [cancellingRemovalId, setCancellingRemovalId] = useState(null);
 
   const currentUserId = getId(currentUser);
 
@@ -81,6 +85,26 @@ export default function Team() {
 
   const owner = team?.owner || selectedProject?.owner;
   const members = team?.members || [];
+  const removalRequests = Array.isArray(team?.removalRequests)
+    ? team.removalRequests
+    : [];
+  const pendingRemovalMemberIds = new Set(
+    removalRequests.map((r) => String(r.targetUserId)).filter(Boolean),
+  );
+  const assignedMentors =
+    Array.isArray(team?.mentors) && team.mentors.length > 0
+      ? team.mentors
+      : team?.mentor
+        ? [team.mentor]
+        : [];
+  const assignedMentorIds = new Set(
+    assignedMentors.map((m) => String(getId(m))).filter(Boolean),
+  );
+  const assignedMentorEmails = new Set(
+    assignedMentors
+      .map((m) => String(m?.email || "").trim().toLowerCase())
+      .filter(Boolean),
+  );
 
   const activeRosterIds = new Set(
     [getId(owner), ...(Array.isArray(members) ? members.map((m) => getId(m)) : [])]
@@ -105,14 +129,10 @@ export default function Team() {
       .toLowerCase();
 
     if (roleLower === "mentor") {
-      const mentorIdVal = getId(team?.mentor);
-      const mentorEmailVal = String(team?.mentor?.email || "")
-        .trim()
-        .toLowerCase();
-      if (mentorIdVal && recId && String(recId) === String(mentorIdVal)) {
+      if (recId && assignedMentorIds.has(String(recId))) {
         return false;
       }
-      if (mentorEmailVal && recEmail && recEmail === mentorEmailVal) {
+      if (recEmail && assignedMentorEmails.has(recEmail)) {
         return false;
       }
       return true;
@@ -126,10 +146,15 @@ export default function Team() {
     return true;
   });
 
-  const pendingMentorInvitation = visiblePendingInvitations.find(
+  const pendingMentorInvitations = visiblePendingInvitations.filter(
     (inv) =>
       String(inv.role || "").toLowerCase() === "mentor" &&
       inv.status === "Pending",
+  );
+  const pendingMentorIds = new Set(
+    pendingMentorInvitations
+      .map((inv) => String(getId(inv?.recipient) || ""))
+      .filter(Boolean),
   );
 
   const isOwner =
@@ -151,14 +176,20 @@ export default function Team() {
       setProjects(list);
 
       if (list.length) {
+        const requestedProjectId = searchParams.get("projectId");
+        const hasRequested =
+          requestedProjectId &&
+          list.some((project) => String(project._id) === String(requestedProjectId));
         const owned = list.find(
           (p) => String(getId(p.owner)) === String(currentUserId),
         );
 
         setSelectedProjectId((old) =>
-          list.some((project) => String(project._id) === String(old))
-            ? old
-            : owned?._id || list[0]?._id || "",
+          hasRequested
+            ? String(requestedProjectId)
+            : list.some((project) => String(project._id) === String(old))
+              ? old
+              : owned?._id || list[0]?._id || "",
         );
       } else {
         setSelectedProjectId("");
@@ -289,6 +320,9 @@ export default function Team() {
         "mentor_unassigned",
         "mentor_removed",
         "mentor_review",
+        "removal_request",
+        "removal_approved",
+        "removal_rejected",
       ];
       if (!relevantTypes.includes(notification.type)) return;
 
@@ -343,36 +377,6 @@ export default function Team() {
       setError(getError(err));
     } finally {
       setInvitingMentor(false);
-    }
-  };
-
-  const handleRemoveMentor = async () => {
-    if (busy || !team?.mentor) return;
-    const mentorName = toTitleCase(team.mentor.name) || "Faculty Mentor";
-    if (
-      !window.confirm(
-        `Are you sure you want to remove ${mentorName} as your Faculty Mentor? Your team will be left with "No Mentor Assigned" until you invite another mentor.`,
-      )
-    ) {
-      return;
-    }
-
-    setBusy(true);
-    setError("");
-    setSuccess("");
-
-    try {
-      const response = await api.delete(`/team/${selectedProjectId}/mentor`);
-      setSuccess(response.data.message);
-      await loadTeam();
-      await loadProjects();
-      window.dispatchEvent(new CustomEvent("collabx_projects_updated"));
-      window.dispatchEvent(new CustomEvent("collabx_team_updated"));
-      window.dispatchEvent(new CustomEvent("collabx_tasks_updated"));
-    } catch (err) {
-      setError(getError(err));
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -467,21 +471,37 @@ export default function Team() {
 
   const handleCancelInvitation = handleDeleteInvitation;
 
-  const handleRemoveMember = async (member) => {
-    if (busy) return;
-    if (!window.confirm(`Remove ${member.name} from this project?`)) {
-      return;
-    }
+  const openRemovalRequestModal = (member) => {
+    setError("");
+    setRemovalReason("");
+    setRemovalTarget(member);
+  };
+
+  const handleSubmitRemovalRequest = async (e) => {
+    e.preventDefault();
+    if (busy || !removalTarget) return;
 
     setBusy(true);
+    setError("");
+    setSuccess("");
 
     try {
-      const memberId = getId(member);
+      const memberId = getId(removalTarget);
       const response = await api.delete(
         `/team/${selectedProjectId}/members/${memberId}`,
+        {
+          data: {
+            reason: removalReason.trim(),
+          },
+        },
       );
 
-      setSuccess(response.data.message);
+      setSuccess(
+        response.data?.message ||
+          "Removal request sent to project mentor(s) for approval.",
+      );
+      setRemovalTarget(null);
+      setRemovalReason("");
       await loadTeam();
       window.dispatchEvent(new CustomEvent("collabx_team_updated"));
       window.dispatchEvent(new CustomEvent("collabx_tasks_updated"));
@@ -489,6 +509,24 @@ export default function Team() {
       setError(getError(err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleCancelRemovalRequest = async (requestId) => {
+    if (!requestId || cancellingRemovalId) return;
+    setCancellingRemovalId(requestId);
+    setError("");
+    setSuccess("");
+    try {
+      const res = await api.delete(
+        `/team/${selectedProjectId}/removal-requests/${requestId}`,
+      );
+      setSuccess(res.data?.message || "Removal request cancelled.");
+      await loadTeam();
+    } catch (err) {
+      setError(getError(err));
+    } finally {
+      setCancellingRemovalId(null);
     }
   };
 
@@ -517,13 +555,12 @@ export default function Team() {
 
   const handleTransferOwnership = async () => {
     if (busy) return;
-    const mentorId = getId(team?.mentor);
     const eligibleMembers = members.filter(
       (member) =>
         String(getId(member)) !== String(currentUserId) &&
         String(member?.role || "").toLowerCase() !== "mentor" &&
         String(member?.role || "").toLowerCase() !== "faculty" &&
-        String(getId(member)) !== String(mentorId),
+        !assignedMentorIds.has(String(getId(member))),
     );
 
     if (!eligibleMembers.length) {
@@ -653,8 +690,6 @@ export default function Team() {
 
   const ownerId = getId(owner);
   const ownerEmail = (owner?.email || "").toLowerCase().trim();
-  const mentorId = getId(team?.mentor);
-  const mentorEmail = (team?.mentor?.email || "").toLowerCase().trim();
 
   const seenMemberIds = new Set();
   const filteredMembers = members.filter((member) => {
@@ -673,10 +708,10 @@ export default function Team() {
     if (memberRole === "mentor" || memberRole === "faculty") {
       return false;
     }
-    if (mentorId && memberId && String(memberId) === String(mentorId)) {
+    if (memberId && assignedMentorIds.has(String(memberId))) {
       return false;
     }
-    if (mentorEmail && memberEmail && memberEmail === mentorEmail) {
+    if (memberEmail && assignedMentorEmails.has(memberEmail)) {
       return false;
     }
 
@@ -873,62 +908,39 @@ export default function Team() {
             )}
           </div>
 
-          {/* Faculty Mentor Management Card */}
+          {/* Faculty Mentor Management Card (Multiple Mentors Supported, Student Remove Disabled) */}
           <div className="rounded-[28px] border border-[#D4DFD7] dark:border-[#1F2C26] bg-[#FAFBF9] dark:bg-[#111815] p-6 shadow-2xs">
             <div className="flex flex-wrap items-center justify-between gap-4">
-              {team?.mentor ? (
-                <div className="flex items-center gap-3.5">
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-[#D4DFD7] dark:border-[#24322B] bg-[#EFF4F0] dark:bg-[#0C120F] text-[#15803D] dark:text-[#A3E635]">
-                    <ShieldCheck size={22} />
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-bold uppercase tracking-wider text-[#5C6B66] dark:text-[#94A89D]">
-                      FACULTY MENTOR
-                    </span>
-                    <h2 className="text-xl sm:text-2xl font-extrabold text-[#141A18] dark:text-slate-100 tracking-tight">
-                      {toTitleCase(team.mentor.name)}
-                    </h2>
-                    <p className="mt-0.5 text-xs font-medium text-[#5C6B66] dark:text-[#94A89D]">
-                      {team.mentor.email}
-                    </p>
-                  </div>
+              <div className="flex items-center gap-3.5">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#D4DFD7] dark:border-[#24322B] bg-[#EFF4F0] dark:bg-[#0C120F] text-[#15803D] dark:text-[#A3E635]">
+                  <ShieldCheck size={20} />
                 </div>
-              ) : (
-                <div className="flex items-center gap-3.5">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#D4DFD7] dark:border-[#24322B] bg-[#EFF4F0] dark:bg-[#0C120F] text-[#15803D] dark:text-[#A3E635]">
-                    <ShieldCheck size={18} />
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-bold uppercase tracking-wider text-[#5C6B66] dark:text-[#94A89D]">
-                      FACULTY MENTOR
-                    </span>
-                    <h2 className="font-bold text-[#141A18] dark:text-slate-100">
-                      Faculty Mentor
-                    </h2>
-                    <p className="mt-0.5 text-xs text-[#5C6B66] dark:text-[#94A89D]">
-                      {pendingMentorInvitation
+                <div>
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-[#5C6B66] dark:text-[#94A89D]">
+                    FACULTY MENTORS ({assignedMentors.length})
+                  </span>
+                  <h2 className="font-bold text-[#141A18] dark:text-slate-100">
+                    {assignedMentors.length > 0
+                      ? assignedMentors.length === 1
+                        ? toTitleCase(assignedMentors[0].name)
+                        : `${assignedMentors.length} Assigned Mentors`
+                      : "Faculty Mentors"}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#5C6B66] dark:text-[#94A89D]">
+                    {assignedMentors.length > 0
+                      ? "A project can have multiple mentors. Assigned mentors can also invite or add co-mentors."
+                      : pendingMentorInvitations.length > 0
                         ? "A mentor invitation is currently pending acceptance."
                         : "No mentor currently assigned. Mentorship is optional."}
-                    </p>
-                  </div>
+                  </p>
                 </div>
-              )}
+              </div>
 
-              {/* Status Badge & Actions */}
-              {team?.mentor ? (
-                isOwner && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleRemoveMentor}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3.5 py-1.5 text-xs font-bold text-red-600 dark:text-red-400 transition hover:bg-red-100 dark:hover:bg-red-900/60 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
-                    title="Remove assigned Faculty Mentor"
-                  >
-                    <X size={13} />
-                    Remove
-                  </button>
-                )
-              ) : pendingMentorInvitation ? (
+              {assignedMentors.length > 0 ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#2E8B63]/30 dark:border-[#22C55E]/40 bg-[#E3F3EB] dark:bg-[#13291E] px-3.5 py-1.5 text-xs font-bold text-[#1E6B4B] dark:text-[#6EE7B7]">
+                  <ShieldCheck size={14} /> {assignedMentors.length} Active Mentor{assignedMentors.length > 1 ? "s" : ""}
+                </span>
+              ) : pendingMentorInvitations.length > 0 ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3.5 py-1.5 text-xs font-bold text-amber-700 dark:text-amber-400">
                   <Clock size={13} className="animate-pulse" /> Pending Mentor Acceptance
                 </span>
@@ -939,91 +951,121 @@ export default function Team() {
               )}
             </div>
 
-            {/* Pending Mentor Request Banner */}
-            {pendingMentorInvitation && (
-              <div className="mt-4 rounded-2xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 p-4">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
-                      <Clock size={16} />
+            {assignedMentors.length > 0 && (
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                {assignedMentors.map((mentorItem) => (
+                  <div
+                    key={getId(mentorItem)}
+                    className="flex items-center gap-3 rounded-2xl border border-[#D4DFD7] dark:border-[#24322B] bg-white dark:bg-[#0C120F] p-3.5"
+                  >
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#D4DFD7] dark:border-[#24322B] bg-[#EFF4F0] dark:bg-[#141D18] text-[#15803D] dark:text-[#A3E635]">
+                      <ShieldCheck size={18} />
                     </div>
-                    <div>
-                      <p className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
-                        Formal Mentor Invitation Pending
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-bold text-[#141A18] dark:text-slate-100">
+                        {toTitleCase(mentorItem.name)}
                       </p>
-                      <p className="font-semibold text-[#141A18] dark:text-slate-100">
-                        {pendingMentorInvitation.recipient?.name || pendingMentorInvitation.recipientEmail}
-                        <span className="ml-1.5 text-xs font-normal text-[#5C6B66] dark:text-[#94A89D]">
-                          ({pendingMentorInvitation.recipient?.email || pendingMentorInvitation.recipientEmail})
-                        </span>
-                      </p>
-                      <p className="mt-0.5 text-xs text-[#5C6B66] dark:text-[#94A89D]">
-                        A formal request notification has been sent. Status remains &ldquo;Pending&rdquo; until the mentor explicitly accepts from their Mentor Portal.
+                      <p className="truncate text-xs text-[#5C6B66] dark:text-[#94A89D]">
+                        {mentorItem.email}
                       </p>
                     </div>
                   </div>
-                  {isOwner && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleCancelInvitation(pendingMentorInvitation)}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-300 dark:border-amber-800 bg-white dark:bg-[#161D19] px-3.5 py-1.5 text-xs font-bold text-amber-800 dark:text-amber-300 transition hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <X size={13} />
-                      Cancel Request
-                    </button>
-                  )}
-                </div>
+                ))}
               </div>
             )}
 
-            {/* Invite Form or Guidance */}
-            {isOwner && !pendingMentorInvitation && (
-              <div className="mt-4 pt-4 border-t border-[#E5EBE7] dark:border-[#1E2B25]">
-                {team?.mentor ? (
-                  <p className="text-xs text-[#5C6B66] dark:text-[#94A89D]">
-                    Mentorship is currently active with {toTitleCase(team.mentor.name)}. If you need to change your Faculty Mentor, click <span className="font-semibold text-red-600 dark:text-red-400">Remove</span> above to unassign them anytime.
-                  </p>
-                ) : (
-                  <div>
-                    <p className="mb-3 text-xs font-semibold text-[#5C6B66] dark:text-[#94A89D]">
-                      Assigning a mentor is completely optional. You can search active faculty members and send a mentor invitation whenever your team is ready:
-                    </p>
-                    <form onSubmit={handleSendMentorInvitation} className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                      <div className="flex-1">
-                        <SearchableSelect
-                          options={mentors
-                            .filter((m) => String(m.id) !== String(team?.mentor?.id || ""))
-                            .map((m) => ({
-                              value: String(m.id),
-                              label: m.name,
-                              keywords: m.name,
-                            }))}
-                          value={selectedMentorId}
-                          onChange={setSelectedMentorId}
-                          onOpen={() => {
-                            if (mentors.length === 0 && !loadingMentors) {
-                              loadMentors();
-                            }
-                          }}
-                          placeholder={loadingMentors ? "Loading faculty mentors..." : "Search a Faculty Mentor by name..."}
-                          searchPlaceholder="Search a Faculty Mentor by name..."
-                          emptyMessage={loadingMentors ? "Loading faculty mentors..." : "No faculty mentors found matching that name"}
-                          allowEmpty
-                          emptyOptionLabel="Clear selection"
-                        />
+            {/* Pending Mentor Request Banners */}
+            {pendingMentorInvitations.length > 0 && (
+              <div className="mt-4 space-y-2.5">
+                {pendingMentorInvitations.map((pendingInv) => (
+                  <div
+                    key={getId(pendingInv)}
+                    className="rounded-2xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 p-4"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
+                          <Clock size={16} />
+                        </div>
+                        <div>
+                          <p className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                            Formal Mentor Invitation Pending
+                          </p>
+                          <p className="font-semibold text-[#141A18] dark:text-slate-100">
+                            {pendingInv.recipient?.name || pendingInv.recipientEmail}
+                            <span className="ml-1.5 text-xs font-normal text-[#5C6B66] dark:text-[#94A89D]">
+                              ({pendingInv.recipient?.email || pendingInv.recipientEmail})
+                            </span>
+                          </p>
+                          <p className="mt-0.5 text-xs text-[#5C6B66] dark:text-[#94A89D]">
+                            Status remains &ldquo;Pending&rdquo; until the mentor explicitly accepts from their Mentor Portal.
+                          </p>
+                        </div>
                       </div>
-                      <button
-                        type="submit"
-                        disabled={invitingMentor || !selectedMentorId}
-                        className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#141A17] px-6 py-3 text-sm font-bold text-[#BEF264] shadow-xs transition-all duration-200 hover:bg-[#1E6B4B] hover:text-white dark:border dark:border-[#2E4237] dark:bg-[#1B2822] dark:text-[#A3E635] dark:hover:border-[#A3E635] dark:hover:bg-[#A3E635] dark:hover:text-[#090D0B] disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {invitingMentor ? <LoaderCircle className="animate-spin" size={16} /> : <ShieldCheck size={16} />}
-                        Send Mentor Request
-                      </button>
-                    </form>
+                      {isOwner && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleCancelInvitation(pendingInv)}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-300 dark:border-amber-800 bg-white dark:bg-[#161D19] px-3.5 py-1.5 text-xs font-bold text-amber-800 dark:text-amber-300 transition hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <X size={13} />
+                          Cancel Request
+                        </button>
+                      )}
+                    </div>
                   </div>
-                )}
+                ))}
+              </div>
+            )}
+
+            {/* Invite Additional / New Mentor Form */}
+            {isOwner && (
+              <div className="mt-4 pt-4 border-t border-[#E5EBE7] dark:border-[#1E2B25]">
+                <div>
+                  <p className="mb-3 text-xs font-semibold text-[#5C6B66] dark:text-[#94A89D]">
+                    {assignedMentors.length > 0
+                      ? "You can invite additional Faculty Mentors to collaborate on this project:"
+                      : "Assigning a mentor is completely optional. You can search active faculty members and send a mentor invitation whenever your team is ready:"}
+                  </p>
+                  <form onSubmit={handleSendMentorInvitation} className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                    <div className="flex-1">
+                      <SearchableSelect
+                        options={mentors
+                          .filter(
+                            (m) =>
+                              !assignedMentorIds.has(String(m.id)) &&
+                              !pendingMentorIds.has(String(m.id)),
+                          )
+                          .map((m) => ({
+                            value: String(m.id),
+                            label: m.name,
+                            keywords: m.name,
+                          }))}
+                        value={selectedMentorId}
+                        onChange={setSelectedMentorId}
+                        onOpen={() => {
+                          if (mentors.length === 0 && !loadingMentors) {
+                            loadMentors();
+                          }
+                        }}
+                        placeholder={loadingMentors ? "Loading faculty mentors..." : "Search a Faculty Mentor by name..."}
+                        searchPlaceholder="Search a Faculty Mentor by name..."
+                        emptyMessage={loadingMentors ? "Loading faculty mentors..." : "No additional faculty mentors found matching that name"}
+                        allowEmpty
+                        emptyOptionLabel="Clear selection"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={invitingMentor || !selectedMentorId}
+                      className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#141A17] px-6 py-3 text-sm font-bold text-[#BEF264] shadow-xs transition-all duration-200 hover:bg-[#1E6B4B] hover:text-white dark:border dark:border-[#2E4237] dark:bg-[#1B2822] dark:text-[#A3E635] dark:hover:border-[#A3E635] dark:hover:bg-[#A3E635] dark:hover:text-[#090D0B] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {invitingMentor ? <LoaderCircle className="animate-spin" size={16} /> : <ShieldCheck size={16} />}
+                      Send Mentor Request
+                    </button>
+                  </form>
+                </div>
               </div>
             )}
           </div>
@@ -1306,6 +1348,12 @@ export default function Team() {
                           Member
                         </span>
 
+                        {pendingRemovalMemberIds.has(String(getId(member))) && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                            <Clock size={11} /> Removal Pending Mentor
+                          </span>
+                        )}
+
                         {isOwner && (
                           <>
                             <button
@@ -1336,13 +1384,15 @@ export default function Team() {
                               <ArrowRightLeft size={16} />
                             </button>
 
-                            <button
-                              title="Remove member"
-                              onClick={() => handleRemoveMember(member)}
-                              className="rounded-full border border-[#D4DFD7] dark:border-[#24322B] bg-white dark:bg-[#0C120F] p-2.5 text-[#42504B] dark:text-slate-300 transition hover:border-red-300 dark:hover:border-red-800/70 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400"
-                            >
-                              <Trash2 size={16} />
-                            </button>
+                            {!pendingRemovalMemberIds.has(String(getId(member))) && (
+                              <button
+                                title="Request mentor permission to remove member"
+                                onClick={() => openRemovalRequestModal(member)}
+                                className="rounded-full border border-[#D4DFD7] dark:border-[#24322B] bg-white dark:bg-[#0C120F] p-2.5 text-[#42504B] dark:text-slate-300 transition hover:border-red-300 dark:hover:border-red-800/70 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            )}
                           </>
                         )}
                       </div>
@@ -1363,6 +1413,58 @@ export default function Team() {
               )
             )}
           </div>
+
+          {/* Pending Member Removal Requests (Awaiting Mentor Decision) */}
+          {removalRequests.length > 0 && (
+            <div className="space-y-3 rounded-[28px] border border-amber-200 bg-amber-50/70 p-5 dark:border-amber-900/50 dark:bg-amber-950/20">
+              <div className="flex items-center gap-2">
+                <Clock size={16} className="text-amber-700 dark:text-amber-300" />
+                <h3 className="text-sm font-extrabold text-amber-900 dark:text-amber-200">
+                  Pending Member Removal Requests ({removalRequests.length})
+                </h3>
+              </div>
+              <p className="text-xs text-amber-800 dark:text-amber-300">
+                Students cannot be removed directly by a team leader. These requests are awaiting Faculty Mentor permission.
+              </p>
+              <div className="space-y-2">
+                {removalRequests.map((reqItem) => (
+                  <div
+                    key={reqItem.id}
+                    className="flex flex-col justify-between gap-3 rounded-2xl border border-amber-200/80 bg-white p-3.5 text-xs sm:flex-row sm:items-center dark:border-amber-900/40 dark:bg-[#0C120F]"
+                  >
+                    <div>
+                      <p className="font-bold text-[#141A18] dark:text-slate-100">
+                        {reqItem.targetUser?.name || "Student"}{" "}
+                        <span className="font-normal text-[#5C6B66] dark:text-[#94A89D]">
+                          ({reqItem.targetUser?.email})
+                        </span>
+                      </p>
+                      {reqItem.reason && (
+                        <p className="mt-0.5 text-[11px] text-[#5C6B66] dark:text-[#94A89D]">
+                          Reason: {reqItem.reason}
+                        </p>
+                      )}
+                    </div>
+                    {isOwner && (
+                      <button
+                        type="button"
+                        disabled={cancellingRemovalId === reqItem.id}
+                        onClick={() => handleCancelRemovalRequest(reqItem.id)}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-[#161D19] dark:text-amber-300"
+                      >
+                        <X size={12} />
+                        <span>
+                          {cancellingRemovalId === reqItem.id
+                            ? "Cancelling..."
+                            : "Cancel Request"}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {!isDirector && (
             <div className="flex flex-wrap gap-3">
@@ -1387,6 +1489,58 @@ export default function Team() {
               )}
             </div>
           )}
+
+          {/* Mentor Permission Modal for Removing a Student */}
+          <Modal
+            open={Boolean(removalTarget)}
+            onClose={() => !busy && setRemovalTarget(null)}
+            title="Request Mentor Permission to Remove Student"
+            description={
+              removalTarget
+                ? `Students cannot be removed directly. Send a removal request for ${removalTarget.name} to your Faculty Mentor(s) to decide.`
+                : ""
+            }
+            footer={
+              <>
+                <button
+                  type="button"
+                  onClick={() => setRemovalTarget(null)}
+                  disabled={busy}
+                  className={`${portalSecondaryBtnClass} rounded-xl`}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  form="request-member-removal-form"
+                  disabled={busy}
+                  className={`${portalPrimaryBtnClass} rounded-xl`}
+                >
+                  {busy ? "Sending Request..." : "Request Mentor Approval"}
+                </button>
+              </>
+            }
+          >
+            <form
+              id="request-member-removal-form"
+              onSubmit={handleSubmitRemovalRequest}
+              className="space-y-3"
+            >
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-[var(--text-secondary)]">
+                  Reason for removal request (optional)
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={500}
+                  value={removalReason}
+                  onChange={(e) => setRemovalReason(e.target.value)}
+                  placeholder="Briefly explain why you want to remove this student so your mentor can review..."
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                />
+              </div>
+            </form>
+          </Modal>
         </>
       )}
     </div>

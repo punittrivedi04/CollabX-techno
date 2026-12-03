@@ -4,6 +4,7 @@ import { invalidateAllCaches } from "./microCache.js";
 import logActivity from "./activityLogger.js";
 import { getEffectiveRole } from "../middleware/auth.middleware.js";
 import { isDirector } from "../middleware/directorGuard.js";
+import { isUserProjectMentor } from "./projectMentors.js";
 
 /**
  * Resolve and validate a target Team Leader ID from common request body field names.
@@ -84,7 +85,9 @@ export const reassignProjectTeamLeader = async ({
         }
 
         const isAssignedMentor =
-            isMentorActor && project.mentor_id && Number(project.mentor_id) === actorId;
+            isMentorActor &&
+            ((project.mentor_id && Number(project.mentor_id) === actorId) ||
+                (await isUserProjectMentor(parsedProjectId, actorId, client)));
         const isCurrentOwner = project.owner_id && Number(project.owner_id) === actorId;
 
         if (requireAssignedMentorOnly) {

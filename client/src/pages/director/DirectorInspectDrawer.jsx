@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import api from "../../services/api";
+import { formatLocalDateTime } from "../../utils/formatTime";
 import {
   formatDate,
   getErrorMessage,
@@ -72,6 +73,8 @@ export default function DirectorInspectDrawer({
 }) {
   const navigate = useNavigate();
   const [projectData, setProjectData] = useState(null);
+  const [projectMeetings, setProjectMeetings] = useState([]);
+  const [projectUpdates, setProjectUpdates] = useState([]);
   const [mentorData, setMentorData] = useState(null);
   const [studentData, setStudentData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -80,17 +83,32 @@ export default function DirectorInspectDrawer({
   useEffect(() => {
     if (!projectId) {
       setProjectData(null);
+      setProjectMeetings([]);
+      setProjectUpdates([]);
       return;
     }
     let cancelled = false;
     setLoading(true);
     setError("");
 
-    api
-      .get(`/director/projects/${projectId}`)
-      .then((res) => {
+    Promise.all([
+      api.get(`/director/projects/${projectId}`),
+      api
+        .get(`/projects/${projectId}/meetings`)
+        .catch(() => ({ data: { meetings: [] } })),
+      api
+        .get(`/projects/${projectId}/weekly-updates`)
+        .catch(() => ({ data: { updates: [] } })),
+    ])
+      .then(([projRes, mtgRes, updRes]) => {
         if (!cancelled) {
-          setProjectData(res.data?.project || res.data?.data || null);
+          setProjectData(projRes.data?.project || projRes.data?.data || null);
+          setProjectMeetings(
+            Array.isArray(mtgRes.data?.meetings) ? mtgRes.data.meetings : [],
+          );
+          setProjectUpdates(
+            Array.isArray(updRes.data?.updates) ? updRes.data.updates : [],
+          );
         }
       })
       .catch((err) => {
@@ -242,11 +260,10 @@ export default function DirectorInspectDrawer({
                     Project Deadline
                   </p>
                   <p
-                    className={`mt-0.5 inline-flex items-center gap-1.5 text-xs font-bold tabular-nums ${
-                      isPastDue
+                    className={`mt-0.5 inline-flex items-center gap-1.5 text-xs font-bold tabular-nums ${isPastDue
                         ? "underline decoration-neutral-400 underline-offset-2 text-neutral-950 dark:text-white"
                         : "text-neutral-800 dark:text-neutral-200"
-                    }`}
+                      }`}
                   >
                     <Calendar size={13} strokeWidth={1.85} />
                     <span>{formatDate(p.deadline)}</span>
@@ -389,11 +406,10 @@ export default function DirectorInspectDrawer({
                         }
                       }
                     }}
-                    className={`flex items-center justify-between gap-2 border-b border-black/10 pb-2.5 dark:border-white/10 ${
-                      p.teamLeader.id
+                    className={`flex items-center justify-between gap-2 border-b border-black/10 pb-2.5 dark:border-white/10 ${p.teamLeader.id
                         ? "cursor-pointer rounded-lg p-1.5 transition hover:bg-white dark:hover:bg-[#14141A]"
                         : ""
-                    }`}
+                      }`}
                     title={p.teamLeader.id ? "Inspect student details" : undefined}
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
@@ -434,11 +450,10 @@ export default function DirectorInspectDrawer({
                           }
                         }
                       }}
-                      className={`flex items-center justify-between gap-2 pt-1.5 first:pt-0 ${
-                        member.id
+                      className={`flex items-center justify-between gap-2 pt-1.5 first:pt-0 ${member.id
                           ? "cursor-pointer rounded-lg p-1.5 transition hover:bg-white dark:hover:bg-[#14141A]"
                           : ""
-                      }`}
+                        }`}
                       title={member.id ? "Inspect student details" : undefined}
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
@@ -469,6 +484,62 @@ export default function DirectorInspectDrawer({
                     No student members assigned.
                   </p>
                 ) : null}
+              </div>
+            </div>
+
+            {/* Meetings & Weekly Updates (Read-Only Executive Summary) */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-black/10 bg-neutral-50 p-3.5 dark:border-white/10 dark:bg-[#101014]">
+                <h3 className="mb-2 text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                  Scheduled Meetings ({projectMeetings.length})
+                </h3>
+                {projectMeetings.length === 0 ? (
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    No meetings scheduled.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {projectMeetings.slice(0, 4).map((mtg) => (
+                      <div key={mtg.id} className="text-xs">
+                        <p className="font-bold text-neutral-950 dark:text-white">
+                          {mtg.title}
+                        </p>
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                          {formatLocalDateTime(mtg.scheduledAt)} ·{" "}
+                          {mtg.createdBy?.name || "Mentor"}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-black/10 bg-neutral-50 p-3.5 dark:border-white/10 dark:bg-[#101014]">
+                <h3 className="mb-2 text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                  Weekly Updates ({projectUpdates.length})
+                </h3>
+                {projectUpdates.length === 0 ? (
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    No weekly updates yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {projectUpdates.slice(0, 3).map((upd) => (
+                      <div key={upd.id} className="text-xs">
+                        <p className="font-bold text-neutral-950 dark:text-white">
+                          {upd.author?.name || "Member"}
+                          {upd.completionPct !== null &&
+                            upd.completionPct !== undefined
+                            ? ` (${upd.completionPct}%)`
+                            : ""}
+                        </p>
+                        <p className="line-clamp-2 text-[11px] text-neutral-600 dark:text-neutral-300">
+                          {upd.doneThisWeek}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -638,10 +709,10 @@ export default function DirectorInspectDrawer({
         : typeof tp.completedTasks === "number"
           ? tp.completedTasks
           : tasks.filter((t) =>
-              ["completed", "done"].includes(
-                String(t.status || "").trim().toLowerCase(),
-              ),
-            ).length;
+            ["completed", "done"].includes(
+              String(t.status || "").trim().toLowerCase(),
+            ),
+          ).length;
     const compRate =
       typeof tp.completionRate === "number"
         ? tp.completionRate

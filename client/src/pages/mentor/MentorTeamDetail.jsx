@@ -27,11 +27,15 @@ import {
   Trash2,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 
 import api from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
 import MentorChangeLeaderModal from "../../components/portal/MentorChangeLeaderModal";
 import SearchableSelect from "../../components/portal/SearchableSelect";
+import CalendarMeetingsSection from "../../components/portal/CalendarMeetingsSection";
+import WeeklyUpdatesSection from "../../components/portal/WeeklyUpdatesSection";
 import {
   calculateProjectProgress,
   formatDate,
@@ -68,6 +72,8 @@ function NeutralBadge({ children, className = "" }) {
 
 export default function MentorTeamDetail() {
   const { projectId } = useParams();
+  const { user: currentUser } = useAuth();
+  const currentUserId = currentUser?.id || currentUser?._id;
   // Chat stays collapsed by default; all team details remain visible in a single scroll
   const [showChat, setShowChat] = useState(false);
   const chatSectionRef = useRef(null);
@@ -108,6 +114,7 @@ export default function MentorTeamDetail() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [removalDecisionBusyId, setRemovalDecisionBusyId] = useState(null);
 
   // Assign Task modal
   const [showTaskModal, setShowTaskModal] = useState(false);
@@ -139,6 +146,15 @@ export default function MentorTeamDetail() {
   const [copiedInviteKey, setCopiedInviteKey] = useState("");
   const [inviteActionId, setInviteActionId] = useState(null);
   const copyTimerRef = useRef(null);
+
+  // Add Co-Mentor modal
+  const [showAddMentor, setShowAddMentor] = useState(false);
+  const [eligibleMentors, setEligibleMentors] = useState([]);
+  const [loadingMentors, setLoadingMentors] = useState(false);
+  const [selectedAddMentorId, setSelectedAddMentorId] = useState("");
+  const [addingMentor, setAddingMentor] = useState(false);
+  const [addMentorError, setAddMentorError] = useState("");
+  const [allProjectActivities, setAllProjectActivities] = useState(null);
 
   useEffect(() => {
     return () => {
@@ -278,13 +294,67 @@ export default function MentorTeamDetail() {
     }
   };
 
+  const openAddMentor = async () => {
+    setAddMentorError("");
+    setSelectedAddMentorId("");
+    setShowAddMentor(true);
+    setLoadingMentors(true);
+    try {
+      const res = await api.get("/users", { params: { role: "mentor" } });
+      const list = res.data?.users || res.data?.data || [];
+      setEligibleMentors(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setAddMentorError(getErrorMessage(err, "Unable to load faculty mentors."));
+      setEligibleMentors([]);
+    } finally {
+      setLoadingMentors(false);
+    }
+  };
+
+  const handleAddMentor = async (e) => {
+    e.preventDefault();
+    if (addingMentor) return;
+    if (!selectedAddMentorId) {
+      setAddMentorError("Please select a Faculty Mentor to add.");
+      return;
+    }
+    setAddingMentor(true);
+    setAddMentorError("");
+    setError("");
+    setSuccess("");
+    try {
+      const res = await api.post(`/mentor/teams/${projectId}/mentors`, {
+        mentorId: Number(selectedAddMentorId),
+      });
+      setSuccess(res.data?.message || "Faculty Mentor added to project.");
+      setShowAddMentor(false);
+      setSelectedAddMentorId("");
+      window.dispatchEvent(new CustomEvent("collabx_team_updated"));
+      await load();
+    } catch (err) {
+      setAddMentorError(getErrorMessage(err, "Unable to add mentor to project."));
+    } finally {
+      setAddingMentor(false);
+    }
+  };
+
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const res = await api.get(`/mentor/teams/${projectId}`);
+      const [res, actRes] = await Promise.all([
+        api.get(`/mentor/teams/${projectId}`),
+        api
+          .get(`/activities/project/${projectId}`, { params: { all: true } })
+          .catch(() => null),
+      ]);
       const payload = res.data?.data || res.data;
       setData(payload);
+      if (actRes?.data?.success && Array.isArray(actRes.data.activities)) {
+        setAllProjectActivities(actRes.data.activities);
+      } else {
+        setAllProjectActivities(null);
+      }
     } catch (err) {
       setError(getErrorMessage(err, "Unable to load team details."));
     } finally {
@@ -360,6 +430,32 @@ export default function MentorTeamDetail() {
     }
   };
 
+  const handleDecideRemovalRequest = async (requestId, decision) => {
+    if (!requestId || removalDecisionBusyId) return;
+    setRemovalDecisionBusyId(requestId);
+    setError("");
+    setSuccess("");
+    try {
+      const res = await api.patch(
+        `/mentor/teams/${projectId}/removal-requests/${requestId}`,
+        { decision },
+      );
+      setSuccess(
+        res.data?.message ||
+          (decision === "approve"
+            ? "Student removal approved."
+            : "Student removal request rejected."),
+      );
+      await load();
+    } catch (err) {
+      setError(
+        getErrorMessage(err, "Unable to process member removal decision."),
+      );
+    } finally {
+      setRemovalDecisionBusyId(null);
+    }
+  };
+
   if (loading) return <LoadingState label="Loading team details..." />;
 
   if (!data?.team) {
@@ -381,11 +477,29 @@ export default function MentorTeamDetail() {
     team,
     teamLeader,
     members = [],
+    mentors: payloadMentors,
     pendingInvitations = [],
+    removalRequests = [],
     resources = {},
     tasks = [],
-    recentActivities = [],
+    recentActivities: payloadActivities = [],
   } = data;
+
+  const recentActivities = Array.isArray(allProjectActivities)
+    ? allProjectActivities
+    : payloadActivities;
+
+  const projectMentors =
+    Array.isArray(payloadMentors) && payloadMentors.length > 0
+      ? payloadMentors
+      : Array.isArray(team?.mentors) && team.mentors.length > 0
+        ? team.mentors
+        : team?.mentor
+          ? [team.mentor]
+          : [];
+  const assignedMentorIdsSet = new Set(
+    projectMentors.map((m) => Number(m.id || m._id)).filter(Boolean),
+  );
 
   const allTeamStudents = [
     ...(teamLeader ? [{ ...teamLeader, isLeader: true }] : []),
@@ -561,6 +675,65 @@ export default function MentorTeamDetail() {
             projectTitle={team.title}
           />
         </div>
+      )}
+
+      {/* Pending Member Removal Approval Requests */}
+      {removalRequests.length > 0 && (
+        <SectionCard
+          title={`Pending Member Removal Requests (${removalRequests.length})`}
+          subtitle="Team leaders require your mentor approval before removing any student member."
+          className="border-amber-300 bg-amber-50/50 dark:!border-amber-800/50 dark:!bg-amber-950/20"
+        >
+          <div className="space-y-3">
+            {removalRequests.map((reqItem) => {
+              const busyReq = removalDecisionBusyId === reqItem.id;
+              return (
+                <div
+                  key={reqItem.id}
+                  className="flex flex-col justify-between gap-3 rounded-xl border border-amber-200 bg-white p-4 sm:flex-row sm:items-center dark:border-amber-900/40 dark:bg-[#08080A]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-extrabold text-neutral-950 dark:text-white">
+                      Remove {reqItem.targetUser?.name || "Student"}{" "}
+                      <span className="font-normal text-neutral-500 dark:text-neutral-400">
+                        ({reqItem.targetUser?.email})
+                      </span>
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-neutral-600 dark:text-neutral-400">
+                      Requested by{" "}
+                      <strong>{reqItem.requestedBy?.name || "Team Leader"}</strong>
+                      {reqItem.reason ? ` · Reason: "${reqItem.reason}"` : ""}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busyReq}
+                      onClick={() =>
+                        handleDecideRemovalRequest(reqItem.id, "approve")
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-rose-700 disabled:opacity-50"
+                    >
+                      <Check size={13} />
+                      <span>{busyReq ? "Working..." : "Approve & Remove"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyReq}
+                      onClick={() =>
+                        handleDecideRemovalRequest(reqItem.id, "reject")
+                      }
+                      className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3.5 py-2 text-xs`}
+                    >
+                      <X size={13} />
+                      <span>Reject (Keep Student)</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </SectionCard>
       )}
 
       <div className="grid gap-6 lg:grid-cols-2">
@@ -748,6 +921,65 @@ export default function MentorTeamDetail() {
                   );
                 })}
               </div>
+            </div>
+          )}
+        </SectionCard>
+
+        {/* Project Mentors (Multiple Mentors Supported + Mentor Can Add Co-Mentor) */}
+        <SectionCard
+          title={`Project Mentors (${projectMentors.length})`}
+          subtitle="Multiple faculty mentors can collaborate on this project"
+          action={
+            <button
+              type="button"
+              onClick={openAddMentor}
+              className={`${portalPrimaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-xs dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200`}
+            >
+              <UserPlus size={13} strokeWidth={2} />
+              <span>Add Mentor</span>
+            </button>
+          }
+          className="dark:!border-white/12 dark:!bg-[#08080A]"
+        >
+          {projectMentors.length === 0 ? (
+            <EmptyState
+              icon={Award}
+              title="No mentors assigned"
+              description="Add a Faculty Mentor to collaborate on this project."
+            />
+          ) : (
+            <div className="space-y-2.5">
+              {projectMentors.map((pm) => {
+                const isSelf =
+                  currentUserId && String(pm.id || pm._id) === String(currentUserId);
+                return (
+                  <div
+                    key={pm.id || pm._id}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-black/10 bg-neutral-50 p-3.5 dark:border-white/10 dark:bg-[#101014]"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-black/12 bg-white text-xs font-extrabold text-[#0F172A] dark:border-white/12 dark:bg-[#08080A] dark:text-white">
+                        {getInitials(pm.name)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="truncate text-xs font-extrabold text-[#0F172A] dark:text-white">
+                            {pm.name}
+                          </p>
+                          {isSelf && <NeutralBadge>You</NeutralBadge>}
+                        </div>
+                        <p className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                          {pm.email}
+                        </p>
+                      </div>
+                    </div>
+                    <NeutralBadge>
+                      <Award size={11} strokeWidth={1.9} />
+                      <span>Mentor</span>
+                    </NeutralBadge>
+                  </div>
+                );
+              })}
             </div>
           )}
         </SectionCard>
@@ -1034,14 +1266,27 @@ export default function MentorTeamDetail() {
         )}
       </div>
 
+      <CalendarMeetingsSection
+        projectId={projectId}
+        canSchedule={true}
+        variant="portal"
+      />
+
+      <WeeklyUpdatesSection
+        projectId={projectId}
+        canWrite={true}
+        variant="portal"
+      />
+
       <SectionCard
-        title="Recent Team Activities"
+        title={`Team Activity Logs (${recentActivities.length})`}
+        subtitle="Complete activity history for this project"
         className="dark:!border-white/12 dark:!bg-[#08080A]"
       >
         {recentActivities.length === 0 ? (
           <EmptyState icon={Activity} title="No activities logged yet" />
         ) : (
-          <div className="divide-y divide-black/10 dark:divide-white/10">
+          <div className="max-h-[460px] divide-y divide-black/10 overflow-y-auto pr-1 scrollbar-thin dark:divide-white/10">
             {recentActivities.map((act) => (
               <div
                 key={act.id}
@@ -1427,6 +1672,77 @@ export default function MentorTeamDetail() {
             </div>
           </form>
         )}
+      </Modal>
+
+      {/* Add Co-Mentor Modal */}
+      <Modal
+        open={showAddMentor}
+        onClose={() => !addingMentor && setShowAddMentor(false)}
+        title="Add Faculty Mentor to Project"
+        description={`Assign another Faculty Mentor to collaborate on "${team.title}".`}
+        size="max-w-lg"
+        allowOverflow
+        footer={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddMentor(false)}
+              disabled={addingMentor}
+              className={portalSecondaryBtnClass}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="mentor-add-mentor-form"
+              disabled={addingMentor || !selectedAddMentorId}
+              className={portalPrimaryBtnClass}
+            >
+              <UserPlus size={14} strokeWidth={2} />
+              <span>{addingMentor ? "Adding Mentor..." : "Add Mentor"}</span>
+            </button>
+          </div>
+        }
+      >
+        <form
+          id="mentor-add-mentor-form"
+          onSubmit={handleAddMentor}
+          className="space-y-4"
+        >
+          {addMentorError && <ErrorAlert message={addMentorError} />}
+          <div>
+            <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#0F172A] dark:text-neutral-300">
+              Select Faculty Mentor
+            </label>
+            <SearchableSelect
+              options={eligibleMentors
+                .filter((m) => !assignedMentorIdsSet.has(Number(m.id)))
+                .map((m) => ({
+                  value: String(m.id),
+                  label: m.name || m.email,
+                  sublabel: m.email,
+                  keywords: `${m.name || ""} ${m.email || ""}`,
+                }))}
+              value={selectedAddMentorId}
+              onChange={(val) => {
+                setAddMentorError("");
+                setSelectedAddMentorId(val);
+              }}
+              disabled={loadingMentors || addingMentor}
+              placeholder={
+                loadingMentors
+                  ? "Loading faculty mentors..."
+                  : "Search and select a Faculty Mentor..."
+              }
+              searchPlaceholder="Search by mentor name or email..."
+              emptyMessage="No additional active faculty mentors available."
+              allowEmpty
+            />
+            <p className="mt-2 text-[11px] text-[#5C6B66] dark:text-neutral-400">
+              The selected mentor will immediately gain full mentor access to this project, tasks, and official team chat.
+            </p>
+          </div>
+        </form>
       </Modal>
     </div>
   );

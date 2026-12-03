@@ -34,6 +34,8 @@ import {
 } from "../../utils/portalHelpers";
 import EmbeddedProjectChat from "../../components/portal/EmbeddedProjectChat";
 import SearchableSelect from "../../components/portal/SearchableSelect";
+import CalendarMeetingsSection from "../../components/portal/CalendarMeetingsSection";
+import WeeklyUpdatesSection from "../../components/portal/WeeklyUpdatesSection";
 import {
   ConfirmDialog,
   EmptyState,
@@ -103,6 +105,9 @@ export default function AdminTeamDetail() {
 
   const [showReassign, setShowReassign] = useState(false);
   const [selectedMentorId, setSelectedMentorId] = useState("");
+  const [showAddMentor, setShowAddMentor] = useState(false);
+  const [addMentorId, setAddMentorId] = useState("");
+  const [removingMentorId, setRemovingMentorId] = useState(null);
 
   // Project Delete state
   const [showDeleteProject, setShowDeleteProject] = useState(false);
@@ -145,12 +150,25 @@ export default function AdminTeamDetail() {
     setLoading(true);
     setError("");
     try {
-      const [teamRes, mentorsRes] = await Promise.all([
+      const [teamRes, mentorsRes, activitiesRes] = await Promise.all([
         api.get(`/admin/teams/${projectId}`),
         api.get("/admin/mentors"),
+        api
+          .get(`/activities/project/${projectId}`, { params: { all: true } })
+          .catch(() => null),
       ]);
       const payload = teamRes.data?.data || teamRes.data;
-      setData(payload);
+      const allProjectActivities = Array.isArray(
+        activitiesRes?.data?.activities,
+      )
+        ? activitiesRes.data.activities
+        : Array.isArray(payload?.recentActivities)
+          ? payload.recentActivities
+          : [];
+      setData({
+        ...payload,
+        recentActivities: allProjectActivities,
+      });
       setMentors(
         (Array.isArray(mentorsRes.data?.mentors)
           ? mentorsRes.data.mentors
@@ -191,6 +209,49 @@ export default function AdminTeamDetail() {
       setError(getErrorMessage(err, "Unable to reassign project mentor."));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAddMentor = async (e) => {
+    e.preventDefault();
+    if (saving || !addMentorId) return;
+    setSaving(true);
+    setError("");
+    setSuccess("");
+    try {
+      const res = await api.post(`/admin/projects/${projectId}/mentors`, {
+        mentorId: Number(addMentorId),
+      });
+      setSuccess(
+        res.data?.message || "Faculty mentor added to project successfully.",
+      );
+      setShowAddMentor(false);
+      setAddMentorId("");
+      await load();
+    } catch (err) {
+      setError(getErrorMessage(err, "Unable to add mentor to project."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRemoveMentor = async (mentorId) => {
+    if (!mentorId || removingMentorId) return;
+    setRemovingMentorId(mentorId);
+    setError("");
+    setSuccess("");
+    try {
+      const res = await api.delete(
+        `/admin/projects/${projectId}/mentors/${mentorId}`,
+      );
+      setSuccess(
+        res.data?.message || "Mentor removed from project successfully.",
+      );
+      await load();
+    } catch (err) {
+      setError(getErrorMessage(err, "Unable to remove mentor from project."));
+    } finally {
+      setRemovingMentorId(null);
     }
   };
 
@@ -396,6 +457,16 @@ export default function AdminTeamDetail() {
   }
 
   const { team, resources = {}, tasks = [], recentActivities = [] } = data;
+  const assignedMentors =
+    Array.isArray(team.mentors) && team.mentors.length > 0
+      ? team.mentors
+      : team.mentor
+        ? [team.mentor]
+        : [];
+  const assignedMentorIds = new Set(assignedMentors.map((m) => Number(m.id)));
+  const availableMentorsToAdd = mentors.filter(
+    (m) => !assignedMentorIds.has(Number(m.id)),
+  );
   const memberCount =
     Number(team.memberCount) ||
     (Array.isArray(team.members) ? team.members.length : 0);
@@ -434,6 +505,21 @@ export default function AdminTeamDetail() {
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setAddMentorId(
+                availableMentorsToAdd[0]?.id
+                  ? String(availableMentorsToAdd[0].id)
+                  : "",
+              );
+              setShowAddMentor(true);
+            }}
+            className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl border-black/15 bg-white text-neutral-900 hover:border-black/35 hover:bg-neutral-50 dark:!border-white/15 dark:!bg-[#08080A] dark:!text-white dark:hover:!bg-[#141418]`}
+          >
+            <UserPlus size={14} strokeWidth={1.85} />
+            <span>Add Mentor</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowReassign(true)}
@@ -477,16 +563,34 @@ export default function AdminTeamDetail() {
           <div className="flex flex-wrap gap-3 text-xs">
             <div className="rounded-xl border border-black/10 bg-neutral-50 px-4 py-3 dark:border-white/10 dark:bg-[#101014]">
               <p className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                Assigned Mentor
+                Assigned {assignedMentors.length > 1 ? `Mentors (${assignedMentors.length})` : "Mentor"}
               </p>
-              {team.mentor ? (
-                <Link
-                  to={`/admin/mentors/${team.mentor.id}`}
-                  className="mt-1 inline-flex items-center gap-1.5 text-sm font-extrabold text-neutral-950 hover:underline dark:text-white"
-                >
-                  <Award size={14} strokeWidth={1.85} />
-                  <span>{team.mentor.name}</span>
-                </Link>
+              {assignedMentors.length > 0 ? (
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  {assignedMentors.map((mentor) => (
+                    <div
+                      key={mentor.id}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-black/10 bg-white px-2.5 py-1 text-xs font-bold text-neutral-950 dark:border-white/15 dark:bg-[#08080A] dark:text-white"
+                    >
+                      <Link
+                        to={`/admin/mentors/${mentor.id}`}
+                        className="inline-flex items-center gap-1 hover:underline"
+                      >
+                        <Award size={12} strokeWidth={1.85} />
+                        <span>{mentor.name}</span>
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveMentor(mentor.id)}
+                        disabled={removingMentorId === mentor.id}
+                        title="Remove mentor from project"
+                        className="ml-1 inline-flex cursor-pointer items-center text-red-600 hover:text-red-700 disabled:opacity-50 dark:text-red-400 dark:hover:text-red-300"
+                      >
+                        <Trash2 size={12} strokeWidth={2} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               ) : (
                 <p className="mt-1 text-sm font-semibold text-neutral-500 dark:text-neutral-400">
                   Unassigned
@@ -838,15 +942,28 @@ export default function AdminTeamDetail() {
         )}
       </SectionCard>
 
+      {/* Calendar & Meetings + Weekly Updates */}
+      <CalendarMeetingsSection
+        projectId={projectId}
+        canSchedule={true}
+        variant="portal"
+      />
+
+      <WeeklyUpdatesSection
+        projectId={projectId}
+        canWrite={true}
+        variant="portal"
+      />
+
       {/* Project Activities */}
       <SectionCard
-        title="Recent Project Activities"
+        title={`Project Activity Logs (${recentActivities.length})`}
         className="dark:!border-white/12 dark:!bg-[#08080A]"
       >
         {recentActivities.length === 0 ? (
           <EmptyState icon={Activity} title="No project activities logged yet" />
         ) : (
-          <div className="divide-y divide-black/10 dark:divide-white/10">
+          <div className="max-h-[480px] divide-y divide-black/10 overflow-y-auto pr-1 dark:divide-white/10">
             {recentActivities.map((act) => (
               <div
                 key={act.id}
@@ -918,6 +1035,56 @@ export default function AdminTeamDetail() {
               searchPlaceholder="Type mentor name..."
               allowEmpty
               emptyOptionLabel="Unassign Mentor"
+            />
+          </div>
+        </form>
+      </Modal>
+
+      {/* Add Co-Mentor Modal */}
+      <Modal
+        open={showAddMentor}
+        onClose={() => !saving && setShowAddMentor(false)}
+        title="Add Faculty Mentor"
+        description={`Assign an additional faculty mentor to "${team.title}".`}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowAddMentor(false)}
+              disabled={saving}
+              className={`${portalSecondaryBtnClass} rounded-xl dark:!border-white/15 dark:!bg-[#101014] dark:!text-white`}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="add-mentor-form"
+              disabled={saving || !addMentorId}
+              className={`${portalPrimaryBtnClass} rounded-xl dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200`}
+            >
+              <span>{saving ? "Adding..." : "Add Mentor"}</span>
+            </button>
+          </>
+        }
+      >
+        <form
+          id="add-mentor-form"
+          onSubmit={handleAddMentor}
+          className="min-h-[260px] space-y-4"
+        >
+          <div>
+            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
+              Faculty Mentor
+            </label>
+            <SearchableSelect
+              options={availableMentorsToAdd.map((m) => ({
+                value: String(m.id),
+                label: m.name,
+              }))}
+              value={addMentorId}
+              onChange={setAddMentorId}
+              placeholder="Search an unassigned Faculty Mentor..."
+              searchPlaceholder="Type mentor name..."
             />
           </div>
         </form>

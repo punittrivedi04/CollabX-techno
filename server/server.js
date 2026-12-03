@@ -18,7 +18,7 @@ import jwt from "jsonwebtoken";
 import cookieParser from "cookie-parser";
 import { Server } from "socket.io";
 
-import pool, { ensureSchemaMigrations, ensurePerformanceIndexes } from "./config/db.js";
+import pool, { ensureSchemaMigrations, ensurePerformanceIndexes, ensureCollaborationTables } from "./config/db.js";
 import { startTaskReminderJob } from "./jobs/taskReminder.job.js";
 import {
     userAuthCache,
@@ -43,6 +43,7 @@ import adminRoutes from "./routes/admin.routes.js";
 import mentorRoutes from "./routes/mentor.routes.js";
 import directorRoutes from "./routes/director.routes.js";
 import leaderboardRoutes from "./routes/leaderboard.routes.js";
+import hardwareRoutes from "./routes/hardware.routes.js";
 import {
     getUserProfile,
     updateUserProfile,
@@ -50,9 +51,11 @@ import {
 import { getDirectorStudents, getDirectorStudentById } from "./controllers/director.controller.js";
 import { getAdminStudents, getAdminStudentById } from "./controllers/admin.controller.js";
 import { getMentorStudents, getMentorStudentById } from "./controllers/mentor.controller.js";
+import { getCrossProjectMeetings, getCrossProjectWeeklyUpdates } from "./controllers/collaboration.controller.js";
 import protect, { authorize } from "./middleware/auth.middleware.js";
 import { isDirector, blockDirectorMutations } from "./middleware/directorGuard.js";
 import { parsePositiveInt } from "./utils/formatters.js";
+import { isUserProjectMentor } from "./utils/projectMentors.js";
 
 // Error Middleware
 import {
@@ -275,6 +278,12 @@ app.use("/api/admin", adminRoutes);
 app.use("/api/mentor", mentorRoutes);
 app.use("/api/director", directorRoutes);
 app.use("/api/leaderboard", leaderboardRoutes);
+app.use("/api/requirements", hardwareRoutes);
+app.use("/api/hardware", hardwareRoutes);
+
+// Cross-project Meetings & Weekly Updates feeds (All roles, strictly scoped inside controllers)
+app.get("/api/meetings", protect, getCrossProjectMeetings);
+app.get("/api/weekly-updates", protect, getCrossProjectWeeklyUpdates);
 
 // Direct /api/students and /api/student dispatcher based strictly on privileged role
 app.get(["/api/students", "/api/student"], protect, authorize("admin", "director", "mentor"), (req, res, next) => {
@@ -404,6 +413,11 @@ io.on("connection", (socket) => {
             return memberCheck.rows.length > 0;
         });
 
+    const getCachedProjectMentor = (projectId, uid) =>
+        projectAccessCache.getOrSet(`pmentor:${projectId}:${uid}`, () =>
+            isUserProjectMentor(projectId, Number(uid))
+        );
+
     // JOIN PROJECT ROOM (Dual Channel: official / unofficial - Strict Squad Isolation)
     socket.on("join_project", async (data, callback) => {
         if (!allowSocketEvent(callback)) return;
@@ -448,7 +462,9 @@ io.on("connection", (socket) => {
             }
 
             const isOwner = Number(project.owner_id) === Number(userId);
-            const isAssignedMentor = Number(project.mentor_id) === Number(userId);
+            const isAssignedMentor =
+                Number(project.mentor_id) === Number(userId) ||
+                (await getCachedProjectMentor(projectId, userId));
 
             if (channel === "unofficial") {
                 if (!isOwner && !(await getCachedMembership(projectId, userId))) {
@@ -558,7 +574,9 @@ io.on("connection", (socket) => {
             }
 
             const isOwner = Number(project.owner_id) === Number(userId);
-            const isAssignedMentor = Number(project.mentor_id) === Number(userId);
+            const isAssignedMentor =
+                Number(project.mentor_id) === Number(userId) ||
+                (await getCachedProjectMentor(projectId, userId));
 
             if (channel === "unofficial") {
                 if (!isOwner && !(await getCachedMembership(projectId, userId))) {
@@ -827,6 +845,9 @@ const startServer = async () => {
         } else {
             console.log("PostgreSQL Connected: OK");
         }
+
+        // Safely ensure additive feature tables (CREATE TABLE IF NOT EXISTS, non-destructive)
+        await ensureCollaborationTables();
 
         // Run DDL migrations & indexes only when explicitly requested (or via npm run db:init)
         if (process.env.RUN_DB_MIGRATIONS === "true") {

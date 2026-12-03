@@ -2,6 +2,7 @@ import pool from "../config/db.js";
 import { isDirector } from "../middleware/directorGuard.js";
 import { parsePositiveInt } from "../utils/formatters.js";
 import { readCache, projectAccessCache, invalidateAllCaches } from "../utils/microCache.js";
+import { isUserProjectMentor } from "../utils/projectMentors.js";
 
 const MAX_MESSAGE_LEN = 2000;
 
@@ -62,7 +63,9 @@ export const getChatMessages = async (req, res, next) => {
         }
 
         const isOwner = Number(project.owner_id) === Number(userId);
-        const isAssignedMentor = Number(project.mentor_id) === Number(userId);
+        const isAssignedMentor =
+            Number(project.mentor_id) === Number(userId) ||
+            (await isUserProjectMentor(projectId, userId));
 
         const checkIsMember = () =>
             projectAccessCache.getOrSet(`pm:${projectId}:${userId}`, async () => {
@@ -205,7 +208,9 @@ export const sendChatMessage = async (req, res, next) => {
 
         const project = projRes.rows[0];
         const isOwner = Number(project.owner_id) === Number(userId);
-        const isAssignedMentor = Number(project.mentor_id) === Number(userId);
+        const isAssignedMentor =
+            Number(project.mentor_id) === Number(userId) ||
+            (await isUserProjectMentor(projectId, userId));
 
         if (channel === "unofficial") {
             if (!isOwner) {

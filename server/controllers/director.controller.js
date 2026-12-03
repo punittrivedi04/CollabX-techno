@@ -2,6 +2,7 @@ import pool from "../config/db.js";
 import { parsePositiveInt, escapeLikePattern } from "../utils/formatters.js";
 import { readCache, aggregateCache } from "../utils/microCache.js";
 import { NON_AUTH_ACTIVITY_PREDICATE } from "../utils/activityLogger.js";
+import { getProjectMentors } from "../utils/projectMentors.js";
 
 const ALLOWED_DIRECTOR_STUDENT_STATUSES = new Set(["all", "active", "inactive"]);
 
@@ -777,14 +778,17 @@ export const getDirectorProjectById = async (req, res, next) => {
             if (projectRes.rows.length === 0) return null;
             const p = projectRes.rows[0];
 
-            const membersRes = await pool.query(
-                `SELECT u.id, u.name, u.email, u.roll_no, pm.role
-                 FROM project_members pm
-                 JOIN users u ON u.id = pm.user_id
-                 WHERE pm.project_id = $1
-                 ORDER BY u.name ASC;`,
-                [projectId]
-            );
+            const [membersRes, projectMentors] = await Promise.all([
+                pool.query(
+                    `SELECT u.id, u.name, u.email, u.roll_no, pm.role
+                     FROM project_members pm
+                     JOIN users u ON u.id = pm.user_id
+                     WHERE pm.project_id = $1
+                     ORDER BY u.name ASC;`,
+                    [projectId]
+                ),
+                getProjectMentors(projectId),
+            ]);
 
             const totalT = Number(p.total_tasks || 0);
             const compT = Number(p.completed_tasks || 0);
@@ -802,13 +806,15 @@ export const getDirectorProjectById = async (req, res, next) => {
                 }
                 : null;
 
-            const mentor = p.mentor_id
-                ? {
-                    id: p.mentor_id,
-                    name: p.mentor_name || "Mentor",
-                    email: p.mentor_email || "",
-                }
-                : null;
+            const mentor = projectMentors[0]
+                ? projectMentors[0]
+                : p.mentor_id
+                  ? {
+                      id: p.mentor_id,
+                      name: p.mentor_name || "Mentor",
+                      email: p.mentor_email || "",
+                    }
+                  : null;
 
             const members = membersRes.rows
                 .filter((m) => String(m.id) !== String(p.owner_id))
@@ -836,6 +842,7 @@ export const getDirectorProjectById = async (req, res, next) => {
                 },
                 teamLeader,
                 mentor,
+                mentors: projectMentors,
                 members,
                 memberCount: members.length + (teamLeader ? 1 : 0),
             };
@@ -891,7 +898,7 @@ export const getDirectorMentorById = async (req, res, next) => {
                         ) sub) AS member_count
                  FROM projects p
                  LEFT JOIN users o ON o.id = p.owner_id
-                 WHERE p.mentor_id = $1
+                 WHERE (p.mentor_id = $1 OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1))
                  ORDER BY p.deadline ASC NULLS LAST, p.id DESC;`,
                 [mentorId]
             );

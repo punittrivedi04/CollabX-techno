@@ -9,6 +9,7 @@ import {
     getMentorTeamById,
     switchTeamLeader,
     inviteMentorTeamStudent,
+    addMentorToProject,
     submitMentorProjectReview,
     createMentorTask,
     reviewMentorTask,
@@ -17,6 +18,8 @@ import {
     getMentorInvitations,
     acceptMentorInvitation,
     rejectMentorInvitation,
+    getMentorRemovalRequests,
+    decideMemberRemovalRequest,
 } from "../controllers/mentor.controller.js";
 
 const router = express.Router();
@@ -37,6 +40,7 @@ router.get("/teams", getMentorTeams);
 router.get("/teams/:projectId", getMentorTeamById);
 router.patch("/teams/:projectId/leader", switchTeamLeader);
 router.post("/teams/:projectId/invitations", inviteMentorTeamStudent);
+router.post("/teams/:projectId/mentors", addMentorToProject);
 router.post("/teams/:projectId/review", submitMentorProjectReview);
 
 // Tasks assignment & review
@@ -51,5 +55,9 @@ router.post("/announcements", createMentorAnnouncement);
 router.get("/invitations", getMentorInvitations);
 router.patch("/invitations/:invitationId/accept", acceptMentorInvitation);
 router.patch("/invitations/:invitationId/reject", rejectMentorInvitation);
+
+// Member Removal Permission Requests
+router.get("/removal-requests", getMentorRemovalRequests);
+router.patch("/teams/:projectId/removal-requests/:requestId", decideMemberRemovalRequest);
 
 export default router;

@@ -155,7 +155,10 @@ export default function Activity() {
     setError("");
 
     try {
-      const projectResponse = await api.get("/projects");
+      const [projectResponse, activityResponse] = await Promise.all([
+        api.get("/projects"),
+        api.get("/activities", { params: { all: true } }),
+      ]);
 
       const projectData =
         projectResponse.data?.projects || projectResponse.data?.data || [];
@@ -163,30 +166,15 @@ export default function Activity() {
       const projectList = Array.isArray(projectData) ? projectData : [];
       setProjects(projectList);
 
-      const requests = projectList.map((project) => {
-        const projectId = getProjectId(project);
-        if (!projectId) return Promise.resolve(null);
+      const activityData =
+        activityResponse.data?.activities ||
+        activityResponse.data?.logs ||
+        activityResponse.data?.data ||
+        [];
 
-        return api.get(`/activities/project/${projectId}`, {
-          params: {
-            page: 1,
-            limit: LIMIT,
-          },
-        });
-      });
-
-      const responses = await Promise.allSettled(requests);
-
-      const combinedActivities = [];
-
-      responses.forEach((result) => {
-        if (result.status !== "fulfilled" || !result.value) return;
-
-        const data = result.value.data;
-        if (data?.success && Array.isArray(data.activities)) {
-          combinedActivities.push(...data.activities);
-        }
-      });
+      const combinedActivities = Array.isArray(activityData)
+        ? activityData
+        : [];
 
       const uniqueActivities = Array.from(
         new Map(combinedActivities.map((item) => [item.id || item._id, item])).values(),
@@ -214,11 +202,22 @@ export default function Activity() {
 
   const filteredActivities = useMemo(() => {
     return activities.filter((item) => {
+      const entityType = String(item.entityType || "").toLowerCase();
+      const action = String(item.action || "").toUpperCase();
+      const isTeamLog =
+        entityType === "team" ||
+        entityType === "invitation" ||
+        entityType === "projectmember" ||
+        action.includes("MEMBER") ||
+        action.includes("INVITATION") ||
+        action.includes("MENTOR") ||
+        action.includes("LEADER");
+
       const matchesType =
         filter === "All" ||
-        (filter === "Project" && item.entityType === "Project") ||
-        (filter === "Task" && item.entityType === "Task") ||
-        (filter === "Team" && item.entityType === "Team");
+        (filter === "Project" && entityType === "project") ||
+        (filter === "Task" && entityType === "task") ||
+        (filter === "Team" && isTeamLog);
 
       const matchesProject =
         selectedProject === "All" ||

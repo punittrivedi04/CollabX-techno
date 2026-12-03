@@ -69,13 +69,13 @@ export default function AdminRoles() {
     setLoading(true);
     setError("");
     try {
-      const [unclRes, stuRes, menRes, ovRes] = await Promise.all([
+      const [unclRes, stuRes, menRes, actRes] = await Promise.all([
         api.get("/admin/students", {
           params: { status: "unclassified", limit: 100 },
         }),
         api.get("/admin/students", { params: { limit: 100 } }),
         api.get("/admin/mentors"),
-        api.get("/admin/overview"),
+        api.get("/activities", { params: { scope: "institute", all: true } }),
       ]);
       setUnclassified(
         Array.isArray(unclRes.data?.students) ? unclRes.data.students : [],
@@ -87,8 +87,9 @@ export default function AdminRoles() {
         Array.isArray(menRes.data?.mentors) ? menRes.data.mentors : [],
       );
       const acts =
-        ovRes.data?.recentActivities ||
-        ovRes.data?.data?.recentActivities ||
+        actRes.data?.activities ||
+        actRes.data?.logs ||
+        actRes.data?.data ||
         [];
       setAuditLogs(
         Array.isArray(acts)
@@ -98,6 +99,10 @@ export default function AdminRoles() {
                 "USER_ROLE_CHANGED",
                 "STUDENT_MENTOR_ASSIGNED",
                 "PROJECT_MENTOR_REASSIGNED",
+                "PROJECT_MENTOR_ADDED",
+                "PROJECT_MENTOR_REMOVED",
+                "PROJECT_MENTOR_INVITED",
+                "PROJECT_MENTOR_JOINED",
               ].includes(a.action),
             )
           : [],

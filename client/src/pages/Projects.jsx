@@ -1941,7 +1941,7 @@ export default function Projects() {
                 </div>
 
                 {/* Pinned Footer */}
-                <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[#E4ECE6] px-6 py-4 dark:border-[#1F2C26]">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#E4ECE6] px-6 py-4 dark:border-[#1F2C26]">
                   <button
                     type="button"
                     onClick={() => setSelectedProjectDetails(null)}
@@ -1950,21 +1950,35 @@ export default function Projects() {
                     Close
                   </button>
 
-                  {!isDirector && (
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
-                        const pId = selectedProjectDetails._id || selectedProjectDetails.id;
                         setSelectedProjectDetails(null);
-                        openProjectChat(pId);
+                        navigate("/calendar");
                       }}
-                      className="inline-flex items-center gap-2 rounded-full bg-[#141A17] text-white transition-all duration-200 hover:bg-[#1E6B4B] hover:text-white dark:border dark:border-[#2E4237] dark:bg-[#1B2822] dark:text-slate-100 dark:hover:border-[#A3E635] dark:hover:bg-[#A3E635] dark:hover:text-[#090D0B] px-6 py-2.5 text-sm font-bold shadow-xs"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#2E8B63]/35 bg-[#E3F3EB] px-4 py-2.5 text-xs font-bold text-[#1E6B4B] transition hover:bg-[#1E6B4B] hover:text-white dark:border-[#22C55E]/40 dark:bg-[#13291E] dark:text-[#6EE7B7] dark:hover:bg-[#A3E635] dark:hover:text-[#090D0B]"
                     >
-                      <MessageSquare size={16} />
-                      <span>Open Project Chat</span>
-                      <ArrowUpRight size={15} />
+                      <CalendarDays size={14} />
+                      <span>Updates &amp; Meetings</span>
                     </button>
-                  )}
+
+                    {!isDirector && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pId = selectedProjectDetails._id || selectedProjectDetails.id;
+                          setSelectedProjectDetails(null);
+                          openProjectChat(pId);
+                        }}
+                        className="inline-flex items-center gap-2 rounded-full bg-[#141A17] text-white transition-all duration-200 hover:bg-[#1E6B4B] hover:text-white dark:border dark:border-[#2E4237] dark:bg-[#1B2822] dark:text-slate-100 dark:hover:border-[#A3E635] dark:hover:bg-[#A3E635] dark:hover:text-[#090D0B] px-6 py-2.5 text-sm font-bold shadow-xs"
+                      >
+                        <MessageSquare size={16} />
+                        <span>Open Project Chat</span>
+                        <ArrowUpRight size={15} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>,

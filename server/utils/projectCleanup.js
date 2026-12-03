@@ -88,12 +88,14 @@ export const purgeProjectAndDependents = async ({
             };
         }
 
-        // 3. Collect all related user IDs (owner, mentor, squad members) for real-time socket events
+        // 3. Collect all related user IDs (owner, mentors, squad members) for real-time socket events
         const { rows: memberRows } = await client.query(`
             SELECT DISTINCT uid FROM (
                 SELECT owner_id AS uid FROM projects WHERE id = $1 AND owner_id IS NOT NULL
                 UNION
                 SELECT mentor_id AS uid FROM projects WHERE id = $1 AND mentor_id IS NOT NULL
+                UNION
+                SELECT user_id AS uid FROM project_mentors WHERE project_id = $1
                 UNION
                 SELECT user_id AS uid FROM project_members WHERE project_id = $1
             ) t WHERE uid IS NOT NULL;
@@ -120,7 +122,8 @@ export const purgeProjectAndDependents = async ({
         // e. Tasks assigned to or created for this project
         await client.query("DELETE FROM tasks WHERE project_id = $1;", [parsedId]);
 
-        // f. Project squad memberships
+        // f. Project mentors & squad memberships
+        await client.query("DELETE FROM project_mentors WHERE project_id = $1;", [parsedId]);
         await client.query("DELETE FROM project_members WHERE project_id = $1;", [parsedId]);
 
         // g. Audit logs & activities directly referencing this project

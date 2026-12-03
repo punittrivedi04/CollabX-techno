@@ -1,10 +1,11 @@
-import pool from "../config/db.js";
+import pool, { ensureCollaborationTables } from "../config/db.js";
 import { formatProject, formatTask } from "../utils/formatters.js";
 import { isDirector } from "../middleware/directorGuard.js";
 import { readCache } from "../utils/microCache.js";
 
 export const getDashboard = async (req, res, next) => {
     try {
+        await ensureCollaborationTables();
         const userId = req.user.id;
         const role = String(req.user.role || "student").toLowerCase().trim();
         const isDirectorUser = role === "director" || isDirector(req.user);
@@ -34,6 +35,7 @@ export const getDashboard = async (req, res, next) => {
                     WHERE (
                         p.owner_id = $1 
                         OR p.mentor_id = $1 
+                        OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1)
                         OR p.id IN (SELECT project_id FROM project_members WHERE user_id = $1)
                     )
                     AND (p.status != 'Archived' OR p.status IS NULL)

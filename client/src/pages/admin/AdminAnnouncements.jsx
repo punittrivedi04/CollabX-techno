@@ -83,24 +83,25 @@ export default function AdminAnnouncements() {
         targetFilter !== "all_filter" ? { targetRole: targetFilter } : {};
       const requests = [
         api.get("/admin/announcements", { params }),
-        api.get("/admin/overview"),
+        api.get("/activities", { params: { scope: "institute", all: true } }),
       ];
       if (isAdmin) {
         requests.push(
           api
-            .get("/activities/auth-logs", { params: { limit: 50 } })
+            .get("/activities/auth-logs", { params: { all: true } })
             .catch(() => ({ data: { logs: [] } })),
         );
       }
-      const [annRes, ovRes, authRes] = await Promise.all(requests);
+      const [annRes, actRes, authRes] = await Promise.all(requests);
       setAnnouncements(
         Array.isArray(annRes.data?.announcements)
           ? annRes.data.announcements
           : [],
       );
       const acts =
-        ovRes.data?.recentActivities ||
-        ovRes.data?.data?.recentActivities ||
+        actRes.data?.activities ||
+        actRes.data?.logs ||
+        actRes.data?.data ||
         [];
       setActivities(
         Array.isArray(acts)
