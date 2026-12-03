@@ -4,6 +4,14 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  server: {
+    host: true,
+    allowedHosts: ['.trycloudflare.com'],
+  },
+  preview: {
+    host: true,
+    allowedHosts: ['.trycloudflare.com'],
+  },
   build: {
     sourcemap: false,
   },

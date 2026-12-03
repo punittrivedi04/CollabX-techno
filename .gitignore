@@ -11,3 +11,13 @@ build/
 !schema.sql
 *.log
 logs/
+server/ecosystem.config.cjs
+sync-tunnels.js
+
+# Server tunnel, sync & local dump artifacts
+sync-tunnels.js
+server/ecosystem.config.cjs
+*.dump
+*.sql.bak
+collabx_dump*.sql
+.pm2/
