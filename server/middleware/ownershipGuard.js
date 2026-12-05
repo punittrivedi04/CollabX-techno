@@ -42,7 +42,7 @@ export const requireRole = (...allowedRoles) => {
 const getProjectInfo = async (projectId) => {
     return projectAccessCache.getOrSet(`proj_info:${projectId}`, async () => {
         const { rows } = await pool.query(
-            "SELECT id, owner_id, mentor_id FROM projects WHERE id = $1",
+            "SELECT id, owner_id FROM projects WHERE id = $1",
             [projectId]
         );
         return rows[0] || null;
@@ -121,9 +121,9 @@ export const requireProjectMember = (paramKey = "id") => {
 
             const userId = Number(req.user.id);
             const isOwner = Number(project.owner_id) === userId;
-            let isMentor = Number(project.mentor_id) === userId;
+            let isMentor = false;
 
-            if (!isOwner && !isMentor) {
+            if (!isOwner) {
                 isMentor = await projectAccessCache.getOrSet(`pmentor:${projectId}:${userId}`, () =>
                     isUserProjectMentor(projectId, userId)
                 );
@@ -187,9 +187,9 @@ export const requireProjectMentorOrLeader = (paramKey = "id") => {
 
             const userId = Number(req.user.id);
             const isOwner = Number(project.owner_id) === userId;
-            let isMentor = Number(project.mentor_id) === userId;
+            let isMentor = false;
 
-            if (!isOwner && !isMentor) {
+            if (!isOwner) {
                 isMentor = await projectAccessCache.getOrSet(`pmentor:${projectId}:${userId}`, () =>
                     isUserProjectMentor(projectId, userId)
                 );

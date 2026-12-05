@@ -20,6 +20,8 @@ import {
 } from "lucide-react";
 import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
+import { ConfirmDialog } from "../components/portal/PortalUI";
+import { formatLocalDate } from "../utils/formatTime";
 
 const emptyForm = {
   title: "",
@@ -102,6 +104,8 @@ export default function Tasks() {
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [modalError, setModalError] = useState("");
+  const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState(null);
+  const [deletingTask, setDeletingTask] = useState(false);
 
   const todayStr = getTodayDateString();
 
@@ -360,18 +364,27 @@ export default function Tasks() {
     }
   };
 
-  const deleteTask = async (taskId) => {
-    if (!window.confirm("Delete this task permanently?")) return;
+  const deleteTask = (taskId) => {
+    if (deletingTask) return;
+    setConfirmDeleteTaskId(taskId);
+  };
 
+  const executeDeleteTask = async () => {
+    if (!confirmDeleteTaskId || deletingTask) return;
+    const taskId = confirmDeleteTaskId;
+    setDeletingTask(true);
     setError("");
 
     try {
       await api.delete(`/tasks/${taskId}`);
+      setConfirmDeleteTaskId(null);
 
       setTasks((current) => current.filter((task) => String(task._id || task.id) !== String(taskId)));
       window.dispatchEvent(new CustomEvent("collabx_tasks_updated"));
     } catch (err) {
       setError(getError(err));
+    } finally {
+      setDeletingTask(false);
     }
   };
 
@@ -652,7 +665,7 @@ export default function Tasks() {
                           <div className="flex items-center gap-1 text-xs text-[#5C6B66] dark:text-[#94A89D]">
                             <CalendarDays size={13} />
                             {task.dueDate
-                              ? new Date(task.dueDate).toLocaleDateString()
+                              ? formatLocalDate(task.dueDate)
                               : "No date"}
                           </div>
                         </div>
@@ -911,6 +924,17 @@ export default function Tasks() {
           </div>,
           document.body,
         )}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteTaskId)}
+        onClose={() => !deletingTask && setConfirmDeleteTaskId(null)}
+        onConfirm={executeDeleteTask}
+        busy={deletingTask}
+        tone="danger"
+        title="Delete Task"
+        confirmLabel="Delete Task"
+        message="Delete this task permanently? This action cannot be undone."
+      />
     </div>
   );
 }

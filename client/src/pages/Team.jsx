@@ -26,7 +26,7 @@ import { useAuth } from "../context/AuthContext";
 import { getSocket } from "../services/socket";
 import SearchableSelect from "../components/portal/SearchableSelect";
 import PendingInvitationsBanner from "../components/portal/PendingInvitationsBanner";
-import { Modal, portalPrimaryBtnClass, portalSecondaryBtnClass } from "../components/portal/PortalUI";
+import { ConfirmDialog, Modal, portalPrimaryBtnClass, portalSecondaryBtnClass } from "../components/portal/PortalUI";
 import { formatLocalDate, parseTimestamp } from "../utils/formatTime";
 
 const getError = (error) =>
@@ -76,6 +76,12 @@ export default function Team() {
   const [removalTarget, setRemovalTarget] = useState(null);
   const [removalReason, setRemovalReason] = useState("");
   const [cancellingRemovalId, setCancellingRemovalId] = useState(null);
+  const [confirmDeleteInv, setConfirmDeleteInv] = useState(null);
+  const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
+  const [confirmDirectRemove, setConfirmDirectRemove] = useState(null);
+  const [showTransferModal, setShowTransferModal] = useState(false);
+  const [transferTargetId, setTransferTargetId] = useState("");
+  const [confirmTransferMember, setConfirmTransferMember] = useState(null);
 
   const currentUserId = getId(currentUser);
 
@@ -433,22 +439,17 @@ export default function Team() {
     }
   };
 
-  const handleDeleteInvitation = async (invitation) => {
+  const handleDeleteInvitation = (invitation) => {
     if (busy) return;
     const invId = getId(invitation);
     if (!invId || !selectedProjectId) return;
+    setConfirmDeleteInv(invitation);
+  };
 
-    const isExp =
-      invitation.isExpired ||
-      invitation.status === "Expired" ||
-      (invitation.expiresAt && (parseTimestamp(invitation.expiresAt)?.getTime() ?? Infinity) <= Date.now());
-    const confirmMsg = isExp
-      ? "Remove this expired invitation record?"
-      : "Cancel this invitation? The existing link will stop working.";
-
-    if (!window.confirm(confirmMsg)) {
-      return;
-    }
+  const executeDeleteInvitation = async () => {
+    if (busy || !confirmDeleteInv) return;
+    const invId = getId(confirmDeleteInv);
+    if (!invId || !selectedProjectId) return;
 
     setBusy(true);
     setError("");
@@ -460,6 +461,7 @@ export default function Team() {
       );
 
       setSuccess(response.data.message || "Invitation removed successfully");
+      setConfirmDeleteInv(null);
       await loadTeam();
       window.dispatchEvent(new CustomEvent("collabx_team_updated"));
     } catch (err) {
@@ -474,7 +476,36 @@ export default function Team() {
   const openRemovalRequestModal = (member) => {
     setError("");
     setRemovalReason("");
+    if (assignedMentors.length === 0) {
+      setConfirmDirectRemove(member);
+      return;
+    }
     setRemovalTarget(member);
+  };
+
+  const executeDirectMemberRemoval = async () => {
+    if (busy || !confirmDirectRemove) return;
+    setBusy(true);
+    setError("");
+    setSuccess("");
+    try {
+      const memberId = getId(confirmDirectRemove);
+      const response = await api.delete(
+        `/team/${selectedProjectId}/members/${memberId}`,
+      );
+      setSuccess(
+        response.data?.message ||
+          `${confirmDirectRemove.name} removed from the project.`,
+      );
+      setConfirmDirectRemove(null);
+      await loadTeam();
+      window.dispatchEvent(new CustomEvent("collabx_team_updated"));
+      window.dispatchEvent(new CustomEvent("collabx_tasks_updated"));
+    } catch (err) {
+      setError(getError(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSubmitRemovalRequest = async (e) => {
@@ -530,17 +561,20 @@ export default function Team() {
     }
   };
 
-  const handleLeaveProject = async () => {
-    if (busy) return;
-    if (!window.confirm("Are you sure you want to leave this project?")) {
-      return;
-    }
+  const handleLeaveProject = () => {
+    if (busy || !selectedProjectId) return;
+    setConfirmLeaveOpen(true);
+  };
 
+  const executeLeaveProject = async () => {
+    if (busy || !selectedProjectId) return;
     setBusy(true);
+    setError("");
 
     try {
       const response = await api.post(`/team/${selectedProjectId}/leave`);
       setSuccess(response.data.message);
+      setConfirmLeaveOpen(false);
       await loadProjects();
       setTeam(null);
       window.dispatchEvent(new CustomEvent("collabx_team_updated"));
@@ -553,56 +587,29 @@ export default function Team() {
     }
   };
 
-  const handleTransferOwnership = async () => {
-    if (busy) return;
-    const eligibleMembers = members.filter(
-      (member) =>
-        String(getId(member)) !== String(currentUserId) &&
-        String(member?.role || "").toLowerCase() !== "mentor" &&
-        String(member?.role || "").toLowerCase() !== "faculty" &&
-        !assignedMentorIds.has(String(getId(member))),
-    );
+  const eligibleTransferMembers = members.filter(
+    (member) =>
+      String(getId(member)) !== String(currentUserId) &&
+      String(member?.role || "").toLowerCase() !== "mentor" &&
+      String(member?.role || "").toLowerCase() !== "faculty" &&
+      !assignedMentorIds.has(String(getId(member))),
+  );
 
-    if (!eligibleMembers.length) {
+  const handleTransferOwnership = () => {
+    if (busy) return;
+    if (!eligibleTransferMembers.length) {
       setError("You need at least one existing member to transfer ownership.");
       return;
     }
+    setTransferTargetId(String(getId(eligibleTransferMembers[0]) || ""));
+    setShowTransferModal(true);
+  };
 
-    const options = eligibleMembers
-      .map(
-        (member, index) =>
-          `${index + 1}. ${member.name} (${member.email}${(member.roll_no || member.rollNumber) ? ` · Roll: ${member.roll_no || member.rollNumber}` : ""})`,
-      )
-      .join("\n");
-
-    const answer = window.prompt(
-      `Enter the number of the new owner:\n\n${options}`,
-    );
-
-    if (answer === null) return;
-
-    const index = Number(answer) - 1;
-
-    if (
-      !Number.isInteger(index) ||
-      index < 0 ||
-      index >= eligibleMembers.length
-    ) {
-      setError("Invalid member selection.");
-      return;
-    }
-
-    const newOwner = eligibleMembers[index];
-
-    if (
-      !window.confirm(
-        `Transfer ownership to ${newOwner.name}? You will become a regular member.`,
-      )
-    ) {
-      return;
-    }
-
+  const executeTransferOwnership = async (targetMember) => {
+    const newOwner = targetMember || confirmTransferMember;
+    if (busy || !newOwner) return;
     setBusy(true);
+    setError("");
 
     try {
       const response = await api.patch(
@@ -611,6 +618,8 @@ export default function Team() {
       );
 
       setSuccess(response.data.message);
+      setConfirmTransferMember(null);
+      setShowTransferModal(false);
       await loadTeam();
       await loadProjects();
       window.dispatchEvent(new CustomEvent("collabx_projects_updated"));
@@ -1358,27 +1367,7 @@ export default function Team() {
                           <>
                             <button
                               title="Make project owner"
-                              onClick={() => {
-                                if (
-                                  window.confirm(
-                                    `Transfer ownership to ${member.name}?`,
-                                  )
-                                ) {
-                                  api
-                                    .patch(
-                                      `/team/${selectedProjectId}/transfer-ownership`,
-                                      {
-                                        newOwnerId: getId(member),
-                                      },
-                                    )
-                                    .then(async (response) => {
-                                      setSuccess(response.data.message);
-                                      await loadTeam();
-                                      await loadProjects();
-                                    })
-                                    .catch((err) => setError(getError(err)));
-                                }
-                              }}
+                              onClick={() => setConfirmTransferMember(member)}
                               className="rounded-full border border-[#D4DFD7] dark:border-[#24322B] bg-white dark:bg-[#0C120F] p-2.5 text-[#42504B] dark:text-slate-300 transition hover:border-[#1E2422] dark:hover:border-[#A3E635]/60 hover:text-[#141A18] dark:hover:text-slate-100"
                             >
                               <ArrowRightLeft size={16} />
@@ -1386,7 +1375,11 @@ export default function Team() {
 
                             {!pendingRemovalMemberIds.has(String(getId(member))) && (
                               <button
-                                title="Request mentor permission to remove member"
+                                title={
+                                  assignedMentors.length > 0
+                                    ? "Request mentor permission to remove member"
+                                    : "Remove team member"
+                                }
                                 onClick={() => openRemovalRequestModal(member)}
                                 className="rounded-full border border-[#D4DFD7] dark:border-[#24322B] bg-white dark:bg-[#0C120F] p-2.5 text-[#42504B] dark:text-slate-300 transition hover:border-red-300 dark:hover:border-red-800/70 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400"
                               >
@@ -1541,6 +1534,106 @@ export default function Team() {
               </div>
             </form>
           </Modal>
+
+          {/* In-app Ownership Transfer Picker Modal */}
+          <Modal
+            open={showTransferModal}
+            onClose={() => !busy && setShowTransferModal(false)}
+            title="Transfer Project Ownership"
+            description="Select the active squad member who will become the new Team Leader. You will remain on the team as a regular member."
+            footer={
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowTransferModal(false)}
+                  disabled={busy}
+                  className={`${portalSecondaryBtnClass} rounded-xl`}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || !transferTargetId}
+                  onClick={() => {
+                    const chosen = eligibleTransferMembers.find(
+                      (m) => String(getId(m)) === String(transferTargetId),
+                    );
+                    if (!chosen) return;
+                    setShowTransferModal(false);
+                    setConfirmTransferMember(chosen);
+                  }}
+                  className={`${portalPrimaryBtnClass} rounded-xl`}
+                >
+                  Continue
+                </button>
+              </>
+            }
+          >
+            <SearchableSelect
+              options={eligibleTransferMembers.map((m) => ({
+                value: String(getId(m)),
+                label: m.name || m.email,
+                sublabel: `${m.email || ""}${m.roll_no || m.rollNumber ? ` · Roll: ${m.roll_no || m.rollNumber}` : ""}`,
+                keywords: `${m.name || ""} ${m.email || ""} ${m.roll_no || m.rollNumber || ""}`,
+              }))}
+              value={transferTargetId}
+              onChange={(val) => setTransferTargetId(val)}
+              placeholder="Select a squad member..."
+              searchPlaceholder="Search by name, email, or roll number..."
+              emptyMessage="No eligible members available."
+            />
+          </Modal>
+
+          <ConfirmDialog
+            open={Boolean(confirmDeleteInv)}
+            onClose={() => !busy && setConfirmDeleteInv(null)}
+            onConfirm={executeDeleteInvitation}
+            busy={busy}
+            tone="danger"
+            title="Remove Invitation"
+            confirmLabel={
+              confirmDeleteInv?.isExpired || confirmDeleteInv?.status === "Expired"
+                ? "Remove"
+                : "Cancel Invitation"
+            }
+            message={
+              confirmDeleteInv?.isExpired || confirmDeleteInv?.status === "Expired"
+                ? "Remove this expired invitation record?"
+                : "Cancel this invitation? The existing invite link will immediately stop working."
+            }
+          />
+
+          <ConfirmDialog
+            open={confirmLeaveOpen}
+            onClose={() => !busy && setConfirmLeaveOpen(false)}
+            onConfirm={executeLeaveProject}
+            busy={busy}
+            tone="danger"
+            title="Leave Project"
+            confirmLabel="Leave Project"
+            message="Are you sure you want to leave this project? Any open tasks assigned to you will become unassigned."
+          />
+
+          <ConfirmDialog
+            open={Boolean(confirmDirectRemove)}
+            onClose={() => !busy && setConfirmDirectRemove(null)}
+            onConfirm={executeDirectMemberRemoval}
+            busy={busy}
+            tone="danger"
+            title="Remove Team Member"
+            confirmLabel="Remove Member"
+            message={`Remove ${confirmDirectRemove?.name || "this student"} from the team? Because no active mentor is assigned yet, you can remove this student directly. Historical activity logs remain intact.`}
+          />
+
+          <ConfirmDialog
+            open={Boolean(confirmTransferMember)}
+            onClose={() => !busy && setConfirmTransferMember(null)}
+            onConfirm={() => executeTransferOwnership(confirmTransferMember)}
+            busy={busy}
+            title="Confirm Ownership Transfer"
+            confirmLabel="Transfer Ownership"
+            message={`Transfer Team Leader ownership to ${confirmTransferMember?.name || "selected member"}? You will become a regular member.`}
+          />
         </>
       )}
     </div>

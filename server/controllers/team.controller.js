@@ -15,6 +15,7 @@ import {
     removeProjectMentorRecord,
 } from "../utils/projectMentors.js";
 import { formatRemovalRequestRow, getProjectRemovalRequests } from "../utils/removalRequests.js";
+import { createNotification } from "../utils/notifications.js";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_MEMBER_ROLES = new Set(["member"]);
@@ -69,6 +70,13 @@ export const canUserAcceptInvitationRole = (invitationRole, user) => {
  */
 export const acceptStudentInvitationRecord = async ({ invitation, user, req = null, viaLink = false }) => {
     const userId = Number(user.id);
+    if (String(user.role || "student").toLowerCase().trim() !== "student") {
+        return {
+            status: 400,
+            success: false,
+            message: "Only student accounts can join or lead a project team as student members.",
+        };
+    }
     const invRole = String(invitation.role || "member").trim().toLowerCase();
     const isLeaderInvite = invRole === "leader" || invRole === "lead";
 
@@ -114,7 +122,7 @@ export const acceptStudentInvitationRecord = async ({ invitation, user, req = nu
         }
 
         const projRes = await client.query(
-            "SELECT id, title, owner_id, mentor_id FROM projects WHERE id = $1 FOR UPDATE;",
+            "SELECT id, title, owner_id FROM projects WHERE id = $1 FOR UPDATE;",
             [invitation.project_id]
         );
         if (projRes.rows.length === 0) {
@@ -282,11 +290,11 @@ export const getProjectTeam = async (req, res, next) => {
         }
 
         const projRes = await pool.query(`
-            SELECT p.*, u.name as owner_name, u.email as owner_email, u.roll_no as owner_roll_no,
-                   m.name as mentor_name, m.email as mentor_email
+            SELECT p.id, p.title, p.description, p.status, p.owner_id,
+                   p.mentor_review, p.reviewed_at, p.ppt_url, p.demo_url, p.github_url,
+                   u.name as owner_name, u.email as owner_email, u.roll_no as owner_roll_no
             FROM projects p
             LEFT JOIN users u ON p.owner_id = u.id
-            LEFT JOIN users m ON p.mentor_id = m.id
             WHERE p.id = $1;
         `, [projectId]);
 
@@ -306,9 +314,7 @@ export const getProjectTeam = async (req, res, next) => {
         );
         const isMember = memberCheck.rows.length > 0;
         const isOwner = Number(project.owner_id) === Number(userId);
-        const isMentor =
-            Number(project.mentor_id) === Number(userId) ||
-            (await isUserProjectMentor(projectId, userId));
+        const isMentor = await isUserProjectMentor(projectId, userId);
 
         if (!hasOversight && !isOwner && !isMember && !isMentor) {
             return res.status(403).json({
@@ -445,14 +451,7 @@ export const getProjectTeam = async (req, res, next) => {
                 name: projectMentors[0].name || "Mentor",
                 email: projectMentors[0].email || "",
             }
-            : project.mentor_id
-                ? {
-                    id: project.mentor_id,
-                    _id: project.mentor_id,
-                    name: project.mentor_name || "Mentor",
-                    email: project.mentor_email || "",
-                }
-                : null;
+            : null;
 
         const teamData = {
             project: {
@@ -540,8 +539,7 @@ export const sendInvitation = async (req, res, next) => {
         }
         const isMentorActor = MENTOR_ROLES.has(role);
         const isAssignedMentor =
-            isMentorActor &&
-            (Number(project.mentor_id) === Number(userId) || (await isUserProjectMentor(projectId, userId)));
+            isMentorActor && (await isUserProjectMentor(projectId, userId));
 
         if (inviteType === "mentor") {
             if (!isAdmin && !isLeader && !isAssignedMentor) {
@@ -599,9 +597,7 @@ export const sendInvitation = async (req, res, next) => {
                 });
             }
 
-            const alreadyProjectMentor =
-                Number(project.mentor_id) === Number(mentorRow.id) ||
-                (await isUserProjectMentor(projectId, mentorRow.id));
+            const alreadyProjectMentor = await isUserProjectMentor(projectId, mentorRow.id);
             if (alreadyProjectMentor) {
                 return res.status(400).json({
                     success: false,
@@ -629,29 +625,16 @@ export const sendInvitation = async (req, res, next) => {
                 [projectId, mentorRow.email.toLowerCase(), mentorRow.id, userId, token]
             );
 
-            const notifRes = await pool.query(
-                `INSERT INTO notifications (user_id, title, message, type, is_read, created_at)
-                 VALUES ($1, 'Mentor Invitation', $2, 'mentor_invitation', FALSE, NOW())
-                 RETURNING id, title, message, type, is_read, created_at;`,
-                [
-                    mentorRow.id,
-                    `${req.user.name} invited you to mentor project "${project.title}". Accept or decline from your Mentor Portal within 48 hours.`,
-                ]
-            );
-
             const io = req.app.get("io");
-            if (io && notifRes.rows[0]) {
-                io.to(`user:${mentorRow.id}`).emit("notification:new", {
-                    id: notifRes.rows[0].id,
-                    _id: notifRes.rows[0].id,
-                    title: notifRes.rows[0].title,
-                    message: notifRes.rows[0].message,
-                    type: notifRes.rows[0].type,
-                    project: projectId,
-                    isRead: false,
-                    createdAt: notifRes.rows[0].created_at,
-                });
-            }
+            await createNotification({
+                userId: mentorRow.id,
+                title: "Mentor Invitation",
+                message: `${req.user.name} invited you to mentor project "${project.title}". Accept or decline from your Mentor Portal within 48 hours.`,
+                type: "mentor_invitation",
+                link: "/notifications",
+                projectId,
+                io,
+            });
 
             await logActivity({
                 projectId,
@@ -721,6 +704,13 @@ export const sendInvitation = async (req, res, next) => {
             [cleanEmail]
         );
         const recipientUser = userRes.rows[0];
+
+        if (recipientUser && String(recipientUser.role || "student").toLowerCase().trim() !== "student") {
+            return res.status(400).json({
+                success: false,
+                message: "Only student accounts can be added or invited as student team members. Use Invite Mentor for Faculty Mentors.",
+            });
+        }
 
         if (isMentorActor) {
             if (
@@ -798,12 +788,17 @@ export const sendInvitation = async (req, res, next) => {
             savedInvite = insertRes.rows[0];
         }
 
-        // If recipient user exists, create notification
+        // If recipient user exists, create notification + emit socket event
         if (recipientUser) {
-            await pool.query(`
-                INSERT INTO notifications (user_id, title, message, type, is_read, created_at)
-                VALUES ($1, 'Team Invitation', $2, 'invitation', FALSE, NOW())
-            `, [recipientUser.id, `You have been invited to join project "${project.title}" (invitation valid for 48 hours).`]);
+            await createNotification({
+                userId: recipientUser.id,
+                title: "Team Invitation",
+                message: `You have been invited to join project "${project.title}" (invitation valid for 48 hours).`,
+                type: "invitation",
+                link: "/notifications",
+                projectId,
+                io: req.app?.get("io"),
+            });
         }
 
         await logActivity({
@@ -880,7 +875,7 @@ export const cancelInvitation = async (req, res, next) => {
         }
 
         const { rows } = await pool.query(`
-            SELECT i.id, i.project_id, i.sender_id, i.role, p.owner_id, p.mentor_id
+            SELECT i.id, i.project_id, i.sender_id, i.role, i.recipient_email, p.owner_id, p.title as project_title
             FROM invitations i
             JOIN projects p ON i.project_id = p.id
             WHERE i.id = $1 AND i.project_id = $2;
@@ -897,8 +892,7 @@ export const cancelInvitation = async (req, res, next) => {
         const isProjectOwner = Number(inv.owner_id) === Number(userId);
         const isSender = Number(inv.sender_id) === Number(userId);
         const isAssignedMentor =
-            MENTOR_ROLES.has(role) &&
-            (Number(inv.mentor_id) === Number(userId) || (await isUserProjectMentor(projectId, userId)));
+            MENTOR_ROLES.has(role) && (await isUserProjectMentor(projectId, userId));
 
         if (!isAdmin && !isProjectOwner && !isSender && !isAssignedMentor) {
             return res.status(403).json({
@@ -908,6 +902,14 @@ export const cancelInvitation = async (req, res, next) => {
         }
 
         await pool.query("DELETE FROM invitations WHERE id = $1 AND project_id = $2", [invitationId, projectId]);
+        await logActivity({
+            projectId,
+            userId,
+            action: "INVITATION_CANCELLED",
+            description: `${req.user.name} cancelled the ${inv.role || "member"} invitation for ${inv.recipient_email} on "${inv.project_title}"`,
+            entityType: "Invitation",
+            entityId: invitationId,
+        });
         invalidateAllCaches();
 
         return res.status(200).json({
@@ -936,7 +938,7 @@ export const resendInvitation = async (req, res, next) => {
         }
 
         const { rows } = await pool.query(`
-            SELECT i.id, i.project_id, i.recipient_email, i.recipient_id, i.role, p.owner_id, p.mentor_id, p.title as project_title
+            SELECT i.id, i.project_id, i.recipient_email, i.recipient_id, i.role, p.owner_id, p.title as project_title
             FROM invitations i
             JOIN projects p ON i.project_id = p.id
             WHERE i.id = $1 AND i.project_id = $2;
@@ -953,8 +955,7 @@ export const resendInvitation = async (req, res, next) => {
         const isProjectOwner = Number(inv.owner_id) === Number(userId);
         const isMentorActor = MENTOR_ROLES.has(role);
         const isAssignedMentor =
-            isMentorActor &&
-            (Number(inv.mentor_id) === Number(userId) || (await isUserProjectMentor(projectId, userId)));
+            isMentorActor && (await isUserProjectMentor(projectId, userId));
 
         if (!isAdmin && !isProjectOwner && !isAssignedMentor) {
             return res.status(403).json({
@@ -978,10 +979,15 @@ export const resendInvitation = async (req, res, next) => {
         const updated = updateRes.rows[0];
 
         if (inv.recipient_id) {
-            await pool.query(`
-                INSERT INTO notifications (user_id, title, message, type, is_read, created_at)
-                VALUES ($1, 'Team Invitation Renewed', $2, 'invitation', FALSE, NOW());
-            `, [inv.recipient_id, `Your invitation to join project "${inv.project_title}" has been renewed with a fresh 48-hour link.`]);
+            await createNotification({
+                userId: inv.recipient_id,
+                title: "Team Invitation Renewed",
+                message: `Your invitation to join project "${inv.project_title}" has been renewed with a fresh 48-hour link.`,
+                type: "invitation",
+                link: "/notifications",
+                projectId,
+                io: req.app?.get("io"),
+            });
         }
 
         await logActivity({
@@ -1064,13 +1070,20 @@ export const getMyInvitations = async (req, res, next) => {
         `).catch(() => { });
 
         const { rows } = await pool.query(`
-            SELECT i.*, p.title as project_name, p.mentor_id, p.owner_id,
-                   m.name as mentor_name, m.email as mentor_email,
+            SELECT i.*, p.title as project_name, p.owner_id,
+                   m.mentor_id, m.mentor_name, m.mentor_email,
                    u.name as sender_name, u.email as sender_email, u.role as sender_role
             FROM invitations i
             JOIN projects p ON i.project_id = p.id
             JOIN users u ON i.sender_id = u.id
-            LEFT JOIN users m ON p.mentor_id = m.id
+            LEFT JOIN LATERAL (
+                SELECT mu.id AS mentor_id, mu.name AS mentor_name, mu.email AS mentor_email
+                FROM project_mentors pmn
+                JOIN users mu ON mu.id = pmn.user_id
+                WHERE pmn.project_id = p.id
+                ORDER BY pmn.created_at ASC, pmn.user_id ASC
+                LIMIT 1
+            ) m ON TRUE
             WHERE (
                 i.recipient_id = $1
                 OR (i.recipient_id IS NULL AND LOWER(i.recipient_email) = LOWER($2))
@@ -1085,12 +1098,9 @@ export const getMyInvitations = async (req, res, next) => {
               )
               AND (
                   LOWER(COALESCE(i.role, 'member')) != 'mentor'
-                  OR (
-                      (p.mentor_id IS NULL OR p.mentor_id != $1)
-                      AND NOT EXISTS (
-                          SELECT 1 FROM project_mentors pmn
-                          WHERE pmn.project_id = i.project_id AND pmn.user_id = $1
-                      )
+                  OR NOT EXISTS (
+                      SELECT 1 FROM project_mentors pmn
+                      WHERE pmn.project_id = i.project_id AND pmn.user_id = $1
                   )
               )
               AND (
@@ -1201,7 +1211,7 @@ export const acceptInvitation = async (req, res, next) => {
             });
         }
 
-        // Mentor invitation acceptance -> officially assigns mentor in project_mentors (and projects.mentor_id if unset)
+        // Mentor invitation acceptance -> officially assigns mentor in project_mentors
         if (String(invitation.role || "").toLowerCase() === "mentor") {
             if (!MENTOR_ROLES.has(String(req.user.role || "").toLowerCase()) || isDirector(req.user)) {
                 return res.status(403).json({
@@ -1214,7 +1224,7 @@ export const acceptInvitation = async (req, res, next) => {
             try {
                 await client.query("BEGIN");
                 const projRes = await client.query(
-                    "SELECT id, title, owner_id, mentor_id FROM projects WHERE id = $1 FOR UPDATE;",
+                    "SELECT id, title, owner_id FROM projects WHERE id = $1 FOR UPDATE;",
                     [invitation.project_id]
                 );
                 if (projRes.rows.length === 0) {
@@ -1345,14 +1355,31 @@ export const rejectInvitation = async (req, res, next) => {
 
         await pool.query("UPDATE invitations SET status = 'Rejected' WHERE id = $1", [invitationId]);
 
-        if (String(rows[0].role || "").toLowerCase() === "mentor" && rows[0].sender_id) {
-            const pRes = await pool.query("SELECT title FROM projects WHERE id = $1", [rows[0].project_id]);
-            const projectTitle = pRes.rows[0]?.title || "your project";
-            await pool.query(
-                `INSERT INTO notifications (user_id, title, message, type, is_read, created_at)
-                 VALUES ($1, 'Mentor Invitation Declined', $2, 'mentor_invitation', FALSE, NOW());`,
-                [rows[0].sender_id, `${req.user.name} declined the mentor invitation for "${projectTitle}". You can invite another mentor.`]
-            );
+        const isMentorInv = String(invitation.role || "").toLowerCase() === "mentor";
+        const pRes = await pool.query("SELECT title FROM projects WHERE id = $1", [invitation.project_id]);
+        const projectTitle = pRes.rows[0]?.title || "your project";
+
+        await logActivity({
+            projectId: invitation.project_id,
+            userId: req.user.id,
+            action: isMentorInv ? "MENTOR_INVITATION_REJECTED" : "INVITATION_REJECTED",
+            description: `${req.user.name} declined the ${isMentorInv ? "mentor" : "team"} invitation for "${projectTitle}"`,
+            entityType: "Invitation",
+            entityId: invitationId,
+        });
+
+        if (invitation.sender_id && Number(invitation.sender_id) !== Number(req.user.id)) {
+            await createNotification({
+                userId: invitation.sender_id,
+                title: isMentorInv ? "Mentor Invitation Declined" : "Team Invitation Declined",
+                message: isMentorInv
+                    ? `${req.user.name} declined the mentor invitation for "${projectTitle}". You can invite another mentor.`
+                    : `${req.user.name} declined your invitation to join "${projectTitle}".`,
+                type: isMentorInv ? "mentor_invitation" : "invitation",
+                link: "/team",
+                projectId: invitation.project_id,
+                io: req.app?.get("io"),
+            });
         }
 
         invalidateAllCaches();
@@ -1456,7 +1483,7 @@ export const acceptInvitationByToken = async (req, res, next) => {
             try {
                 await client.query("BEGIN");
                 const projRes = await client.query(
-                    "SELECT id, title, owner_id, mentor_id FROM projects WHERE id = $1 FOR UPDATE;",
+                    "SELECT id, title, owner_id FROM projects WHERE id = $1 FOR UPDATE;",
                     [invitation.project_id]
                 );
                 if (projRes.rows.length === 0) {
@@ -1605,17 +1632,12 @@ export const removeTeamMember = async (req, res, next) => {
         }
         const targetMember = memberRes.rows[0];
 
-        // Student / Team Leader MUST obtain Faculty Mentor approval instead of removing immediately
+        // Student / Team Leader MUST obtain Faculty Mentor approval when at least one active mentor is assigned;
+        // if NO active mentor exists on the project, Team Leader can remove the student directly.
         if (!isAdmin) {
             const mentorIds = await getProjectMentorIds(projectId);
-            if (mentorIds.length === 0) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Member removal requires Mentor permission, but no Faculty Mentor is assigned to this project yet.",
-                });
-            }
-
-            const existingReqRes = await pool.query(
+            if (mentorIds.length > 0) {
+                const existingReqRes = await pool.query(
                 `SELECT r.*, p.title AS project_title,
                         tu.name AS target_name, tu.email AS target_email, tu.roll_no AS target_roll_no,
                         ru.name AS requester_name, ru.email AS requester_email
@@ -1698,20 +1720,21 @@ export const removeTeamMember = async (req, res, next) => {
                 });
             }
 
-            return res.status(202).json({
-                success: true,
-                pendingApproval: true,
-                request: formatRemovalRequestRow({
-                    ...createdRow,
-                    project_title: project.title,
-                    target_name: targetMember.name,
-                    target_email: targetMember.email,
-                    target_roll_no: targetMember.roll_no,
-                    requester_name: req.user.name,
-                    requester_email: req.user.email,
-                }),
-                message: `Removal request for ${targetMember.name} sent to project mentor(s). The student will only be removed after mentor approval.`,
-            });
+                return res.status(202).json({
+                    success: true,
+                    pendingApproval: true,
+                    request: formatRemovalRequestRow({
+                        ...createdRow,
+                        project_title: project.title,
+                        target_name: targetMember.name,
+                        target_email: targetMember.email,
+                        target_roll_no: targetMember.roll_no,
+                        requester_name: req.user.name,
+                        requester_email: req.user.email,
+                    }),
+                    message: `Removal request for ${targetMember.name} sent to project mentor(s). The student will only be removed after mentor approval.`,
+                });
+            }
         }
 
         const client = await pool.connect();
@@ -1744,10 +1767,30 @@ export const removeTeamMember = async (req, res, next) => {
             client.release();
         }
 
+        await logActivity({
+            projectId,
+            userId,
+            action: "MEMBER_REMOVED",
+            description: `${isAdmin ? "Admin" : "Team Leader"} ${req.user.name} removed ${targetMember.name} from "${project.title}"`,
+            entityType: "Team",
+            entityId: memberId,
+            metadata: { targetUserId: memberId, targetUserName: targetMember.name },
+        });
+
+        const io = req.app.get("io");
+        await createNotification({
+            userId: memberId,
+            title: "Removed from Project",
+            message: `${req.user.name} removed you from "${project.title}".`,
+            type: "team_removal",
+            link: "/projects",
+            projectId,
+            io,
+        });
+
         invalidateAllCaches();
         evictUserFromProjectRooms(req, projectId, memberId);
 
-        const io = req.app.get("io");
         if (io) {
             io.to(`user:${memberId}`).emit("collabx_tasks_updated", { projectId, memberId, action: "removed" });
             io.to(`user:${memberId}`).emit("collabx_projects_updated", { projectId, memberId, action: "removed" });
@@ -2042,6 +2085,20 @@ export const leaveProject = async (req, res, next) => {
                 [projectId, userId]
             );
 
+            await client.query(
+                `UPDATE member_removal_requests
+                 SET status = 'Approved', decided_by = $3, decision_note = COALESCE(decision_note, 'Student left project voluntarily'), decided_at = NOW()
+                 WHERE project_id = $1 AND target_user_id = $2 AND status = 'Pending';`,
+                [projectId, userId, userId]
+            );
+
+            await client.query(
+                `UPDATE invitations
+                 SET status = 'Rejected'
+                 WHERE project_id = $1 AND recipient_id = $2 AND status = 'Pending' AND LOWER(COALESCE(role, 'member')) != 'mentor';`,
+                [projectId, userId]
+            );
+
             // Explicitly unassign any tasks belonging to this project assigned to the departing member inside same transaction
             await client.query(
                 "UPDATE tasks SET assigned_to = NULL, updated_at = NOW() WHERE project_id = $1 AND assigned_to = $2;",
@@ -2056,10 +2113,33 @@ export const leaveProject = async (req, res, next) => {
             client.release();
         }
 
+        await logActivity({
+            projectId,
+            userId,
+            action: "MEMBER_LEFT",
+            description: `${req.user.name} left project "${projRes.rows[0].title}" voluntarily`,
+            entityType: "Team",
+            entityId: projectId,
+            metadata: { userId, projectId },
+        });
+
+        const io = req.app.get("io");
+        const ownerId = projRes.rows[0]?.owner_id ? Number(projRes.rows[0].owner_id) : null;
+        if (ownerId && ownerId !== Number(userId)) {
+            await createNotification({
+                userId: ownerId,
+                title: "Team Member Left",
+                message: `${req.user.name} left your project "${projRes.rows[0].title}".`,
+                type: "team_update",
+                link: "/team",
+                projectId,
+                io,
+            });
+        }
+
         invalidateAllCaches();
         evictUserFromProjectRooms(req, projectId, userId);
 
-        const io = req.app.get("io");
         if (io) {
             io.to(`user:${userId}`).emit("collabx_tasks_updated", { projectId, userId, action: "left" });
             io.to(`user:${userId}`).emit("collabx_projects_updated", { projectId, userId, action: "left" });

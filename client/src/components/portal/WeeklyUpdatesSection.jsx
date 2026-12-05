@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 
 import api from "../../services/api";
+import { ConfirmDialog } from "./PortalUI";
 import { formatLocalDate, formatRelativeTimeLocal } from "../../utils/formatTime";
 import { getErrorMessage, getInitials } from "../../utils/portalHelpers";
 
@@ -43,6 +44,7 @@ export default function WeeklyUpdatesSection({
   const [form, setForm] = useState(EMPTY_FORM);
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
   const loadUpdates = useCallback(async () => {
     if (!projectId) return;
@@ -154,10 +156,14 @@ export default function WeeklyUpdatesSection({
     }
   };
 
-  const handleDelete = async (entryId) => {
+  const handleDelete = (entryId) => {
     if (!canWrite || deletingId) return;
-    if (!window.confirm("Delete this weekly update entry?")) return;
+    setConfirmDeleteId(entryId);
+  };
 
+  const executeDelete = async () => {
+    if (!canWrite || !confirmDeleteId || deletingId) return;
+    const entryId = confirmDeleteId;
     setDeletingId(entryId);
     setError("");
     try {
@@ -165,6 +171,7 @@ export default function WeeklyUpdatesSection({
       if (editingUpdate?.id === entryId) {
         handleCancelEdit();
       }
+      setConfirmDeleteId(null);
       await loadUpdates();
       window.dispatchEvent(
         new CustomEvent("collabx_weekly_updates_updated", {
@@ -482,6 +489,17 @@ export default function WeeklyUpdatesSection({
           })}
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteId)}
+        onClose={() => !deletingId && setConfirmDeleteId(null)}
+        onConfirm={executeDelete}
+        busy={Boolean(deletingId)}
+        tone="danger"
+        title="Delete Weekly Update"
+        confirmLabel="Delete Update"
+        message="Delete this weekly update entry? This action cannot be undone."
+      />
     </section>
   );
 }

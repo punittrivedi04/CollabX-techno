@@ -28,6 +28,7 @@ import {
   Boxes,
   CalendarDays,
   ClipboardList,
+  HelpCircle,
 } from "lucide-react";
 
 import { useAuth } from "../context/AuthContext";
@@ -52,6 +53,7 @@ const studentRailLinks = [
   { name: "Requirement Hub", path: "/requirements", icon: Boxes },
   { name: "Activity", path: "/activity", icon: Activity },
   { name: "Developer Assist", path: "/developer-assist", icon: Code2 },
+  { name: "Help", path: "/help", icon: HelpCircle },
   { name: "Profile & Settings", path: "/profile", icon: Settings },
 ];
 
@@ -85,6 +87,7 @@ const mentorRailLinks = [
   { name: "Tasks", path: "/mentor/tasks", icon: CheckSquare },
   { name: "Announcements", path: "/mentor/announcements", icon: Megaphone },
   { name: "Official Chat", path: "/chat", icon: MessageSquare },
+  { name: "Help", path: "/help", icon: HelpCircle },
   { name: "Profile & Settings", path: "/profile", icon: Settings },
 ];
 
@@ -93,7 +96,6 @@ const directorRailLinks = [
   { name: "Students", path: "/director/students", icon: GraduationCap },
   { name: "Leaderboard", path: "/leaderboard", icon: Trophy },
   { name: "Institute Reports", path: "/director/reports", icon: BarChart3 },
-  { name: "Calendar & Meetings", path: "/calendar", icon: CalendarDays },
   { name: "Weekly Updates", path: "/weekly-updates", icon: ClipboardList },
   { name: "Requirement Hub", path: "/requirements", icon: Boxes },
   { name: "Profile & Settings", path: "/profile", icon: Settings },
@@ -114,6 +116,7 @@ function resolvePageTitle(pathname) {
     "/activity": "ACTIVITY LOG",
     "/notifications": "NOTIFICATIONS",
     "/developer-assist": "DEVELOPER ASSIST",
+    "/help": "HELP & GUIDE",
     "/profile": "USER PROFILE",
     "/admin": "ADMIN OVERVIEW",
     "/admin/students": "STUDENT MANAGEMENT",
@@ -159,6 +162,7 @@ function getTodayDateString() {
 export default function DashboardLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [dockExpanded, setDockExpanded] = useState(false);
+  const [dockTooltip, setDockTooltip] = useState(null);
   const [unreadCount, setUnreadCount] = useState(0);
 
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -192,6 +196,21 @@ export default function DashboardLayout() {
         : effectiveRole === "director"
           ? directorRailLinks
           : studentRailLinks;
+
+  const primaryRailLinks = railLinks.filter((item) => item.path !== "/profile");
+  const profileRailLink = railLinks.find((item) => item.path === "/profile");
+
+  const showCollapsedTip = (event, label) => {
+    if (dockExpanded || !label) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    setDockTooltip({
+      label,
+      top: rect.top + rect.height / 2,
+      left: rect.right + 12,
+    });
+  };
+
+  const hideCollapsedTip = () => setDockTooltip(null);
 
   const currentPage = resolvePageTitle(location.pathname);
   const userName = user?.name || "User";
@@ -304,9 +323,16 @@ export default function DashboardLayout() {
   useEffect(() => {
     fetchUnreadCount();
 
+    const seenSocketNotifIds = new Set();
     const handleNewNotification = (event) => {
       const notification = event?.detail?.notification;
-      if (notification && !notification.isRead) {
+      const notifId = notification?.id ?? notification?._id;
+      if (notifId !== undefined && notifId !== null) {
+        const key = String(notifId);
+        if (seenSocketNotifIds.has(key)) return;
+        seenSocketNotifIds.add(key);
+      }
+      if (notification && !notification.isRead && !notification.is_read) {
         setUnreadCount((previous) => previous + 1);
       }
     };
@@ -345,7 +371,12 @@ export default function DashboardLayout() {
   useEffect(() => {
     fetchUnreadCount();
     setMobileOpen(false);
+    setDockTooltip(null);
   }, [location.pathname]);
+
+  useEffect(() => {
+    setDockTooltip(null);
+  }, [dockExpanded]);
 
   return (
     <div className="relative min-h-screen bg-[#EBF1EC] text-[#0F172A] transition-colors duration-200">
@@ -397,7 +428,7 @@ export default function DashboardLayout() {
               </div>
 
               <nav className="space-y-1">
-                {railLinks.map((item) => {
+                {primaryRailLinks.map((item) => {
                   const Icon = item.icon;
                   return (
                     <NavLink
@@ -406,7 +437,7 @@ export default function DashboardLayout() {
                       end={Boolean(item.end)}
                       onClick={() => setMobileOpen(false)}
                       className={({ isActive }) =>
-                        `flex items-center gap-3 rounded-full px-4 py-2 text-xs font-bold transition ${isActive
+                        `flex h-10 items-center gap-3 rounded-full px-4 text-xs font-bold transition ${isActive
                           ? "bg-[#1E2422] text-[#BEF264]"
                           : "text-[#42504B] hover:bg-[#EFF4F0]"
                         }`
@@ -420,7 +451,23 @@ export default function DashboardLayout() {
               </nav>
             </div>
 
-            <div className="mt-4 space-y-2 border-t border-[#E4ECE6] pt-3.5">
+            <div className="mt-4 flex shrink-0 flex-col gap-2 border-t border-[#E4ECE6] pt-3.5">
+              {profileRailLink && (
+                <NavLink
+                  to={profileRailLink.path}
+                  onClick={() => setMobileOpen(false)}
+                  className={({ isActive }) =>
+                    `flex h-10 w-full items-center gap-3 rounded-full px-4 text-xs font-bold transition ${isActive
+                      ? "bg-[#1E2422] text-[#BEF264]"
+                      : "text-[#42504B] hover:bg-[#EFF4F0]"
+                    }`
+                  }
+                >
+                  <Settings size={16} strokeWidth={1.85} />
+                  <span className="truncate">{profileRailLink.name}</span>
+                </NavLink>
+              )}
+
               {isStudent && (
                 <button
                   type="button"
@@ -428,7 +475,7 @@ export default function DashboardLayout() {
                     setMobileOpen(false);
                     setShowCreateModal(true);
                   }}
-                  className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#141A17] py-2.5 text-xs font-extrabold text-[#BEF264] transition hover:bg-[#1E6B4B] hover:text-white"
+                  className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#141A17] px-4 text-xs font-extrabold text-[#BEF264] transition hover:bg-[#1E6B4B] hover:text-white"
                 >
                   <Plus size={15} strokeWidth={2} />
                   <span>New Project</span>
@@ -438,7 +485,7 @@ export default function DashboardLayout() {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[#D4DFD7] bg-[#EFF4F0] py-2.5 text-xs font-bold text-[#141A18] transition hover:bg-red-50 hover:text-red-600"
+                className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[#D4DFD7] bg-[#EFF4F0] px-4 text-xs font-bold text-[#141A18] transition hover:bg-red-50 hover:text-red-600"
               >
                 <LogOut size={15} strokeWidth={1.85} />
                 <span>Sign Out</span>
@@ -529,20 +576,23 @@ export default function DashboardLayout() {
         </div>
       </header>
 
-      {/* 2. CURVED LEFT DOCK (Icons Up Top, Actions Pinned Bottom, No Scrollbar) */}
+      {/* 2. CURVED LEFT DOCK (Scroll-Safe Primary Nav, Evenly Spaced Bottom Utilities) */}
       <aside className="fixed left-4 top-20 z-30 hidden shrink-0 flex-col items-center lg:flex">
         <div
-          className={`flex h-[calc(100vh-6.25rem)] flex-col items-center justify-between overflow-visible rounded-[34px] border border-[#D4DFD7] bg-[#FFFFFF]/95 py-2.5 shadow-md shadow-[#141A18]/10 transition-all duration-200 ${dockExpanded ? "w-52 items-stretch px-2.5" : "w-12 px-1.5"
+          className={`flex h-[calc(100vh-6rem)] flex-col justify-between overflow-hidden border border-[#D4DFD7] bg-[#FFFFFF]/95 py-3 shadow-md shadow-[#141A18]/10 transition-all duration-200 ${dockExpanded
+            ? "w-56 items-stretch rounded-[28px] px-3"
+            : "w-[54px] items-center rounded-[27px] px-2"
             }`}
         >
-          {/* Top Group: Dock Toggle + Nav Links Placed Up High */}
-          <div className="flex flex-col items-center">
+          {/* Top Group: Dock Toggle + Scroll-Safe Primary Navigation */}
+          <div className="flex min-h-0 w-full flex-1 flex-col items-center">
             <button
               type="button"
               onClick={() => setDockExpanded((prev) => !prev)}
+              onMouseEnter={(e) => showCollapsedTip(e, "Expand dock")}
+              onMouseLeave={hideCollapsedTip}
               aria-label={dockExpanded ? "Collapse dock" : "Expand dock"}
-              title={dockExpanded ? "Collapse dock" : "Expand dock"}
-              className={`flex h-9 cursor-pointer items-center justify-center rounded-full border border-[#D4DFD7] bg-[#EFF4F0] text-[#141A18] transition hover:border-[#1E6B4B] hover:bg-[#1E6B4B] hover:text-white ${dockExpanded ? "w-full justify-between px-3" : "w-9"
+              className={`flex h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[#D4DFD7] bg-[#EFF4F0] text-[#141A18] transition hover:border-[#1E6B4B] hover:bg-[#1E6B4B] hover:text-white ${dockExpanded ? "w-full justify-between px-3" : "w-9"
                 }`}
             >
               <ChevronsLeftRight size={15} strokeWidth={1.85} />
@@ -553,82 +603,107 @@ export default function DashboardLayout() {
               )}
             </button>
 
-            <nav className="mt-3 flex w-full flex-col items-center justify-start gap-1.5">
-              {railLinks.map((item) => {
+            <nav className="scrollbar-none mt-2.5 flex min-h-0 w-full flex-1 flex-col items-center justify-start gap-1 overflow-y-auto py-0.5">
+              {primaryRailLinks.map((item) => {
                 const Icon = item.icon;
                 return (
-                  <div
+                  <NavLink
                     key={item.path}
-                    className="group relative flex w-full justify-center"
+                    to={item.path}
+                    end={Boolean(item.end)}
+                    onMouseEnter={(e) => showCollapsedTip(e, item.name)}
+                    onMouseLeave={hideCollapsedTip}
+                    className={({ isActive }) =>
+                      `flex h-9 shrink-0 items-center rounded-full text-xs font-bold transition-all duration-150 ${dockExpanded
+                        ? "w-full justify-start gap-3 px-3"
+                        : "w-9 justify-center"
+                      } ${isActive
+                        ? "bg-[#141A17] text-[#BEF264] shadow-sm"
+                        : "text-[#5C6B66] hover:bg-[#1E6B4B] hover:text-white"
+                      }`
+                    }
                   >
-                    <NavLink
-                      to={item.path}
-                      end={Boolean(item.end)}
-                      className={({ isActive }) =>
-                        `flex items-center rounded-full text-xs font-bold transition-all duration-150 ${dockExpanded
-                          ? "w-full justify-start gap-3 px-3 py-2"
-                          : "h-9 w-9 justify-center"
-                        } ${isActive
-                          ? "bg-[#141A17] text-[#BEF264] shadow-sm"
-                          : "text-[#5C6B66] hover:bg-[#1E6B4B] hover:text-white"
-                        }`
-                      }
-                    >
-                      <Icon size={16} strokeWidth={1.85} className="shrink-0" />
-                      {dockExpanded && (
-                        <span className="truncate">{item.name}</span>
-                      )}
-                    </NavLink>
-
-                    {!dockExpanded && (
-                      <span className="pointer-events-none absolute left-full top-1/2 z-50 ml-3 -translate-y-1/2 whitespace-nowrap rounded-full bg-[#1E2422] px-3 py-1 text-[11px] font-bold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100">
-                        {item.name}
-                      </span>
+                    <Icon size={16} strokeWidth={1.85} className="shrink-0" />
+                    {dockExpanded && (
+                      <span className="truncate">{item.name}</span>
                     )}
-                  </div>
+                  </NavLink>
                 );
               })}
             </nav>
           </div>
 
-          {/* Bottom Group: Optional New Project + Sign Out Stays At Bottom */}
-          <div className="flex w-full shrink-0 flex-col items-center gap-1.5">
+          {/* Bottom Group: Profile & Settings, Optional New Project & Sign Out */}
+          <div className="mt-2 flex w-full shrink-0 flex-col items-center gap-2 border-t border-[#E4ECE6] pt-2.5">
+            {profileRailLink && (
+              <NavLink
+                to={profileRailLink.path}
+                onMouseEnter={(e) => showCollapsedTip(e, profileRailLink.name)}
+                onMouseLeave={hideCollapsedTip}
+                className={({ isActive }) =>
+                  `flex h-9 shrink-0 items-center rounded-full text-xs font-bold transition-all duration-150 ${dockExpanded
+                    ? "w-full justify-start gap-3 px-3"
+                    : "w-9 justify-center"
+                  } ${isActive
+                    ? "bg-[#141A17] text-[#BEF264] shadow-sm"
+                    : "text-[#5C6B66] hover:bg-[#1E6B4B] hover:text-white"
+                  }`
+                }
+              >
+                <Settings size={16} strokeWidth={1.85} className="shrink-0" />
+                {dockExpanded && (
+                  <span className="truncate">{profileRailLink.name}</span>
+                )}
+              </NavLink>
+            )}
+
             {isStudent && (
               <button
                 type="button"
                 onClick={() => setShowCreateModal(true)}
+                onMouseEnter={(e) => showCollapsedTip(e, "New Project")}
+                onMouseLeave={hideCollapsedTip}
                 aria-label="New Project"
-                title="New Project"
-                className={`flex cursor-pointer items-center rounded-full bg-[#141A17] text-xs font-extrabold text-[#BEF264] transition hover:bg-[#1E6B4B] hover:text-white ${dockExpanded
-                  ? "w-full justify-center gap-2 px-3 py-2"
-                  : "h-9 w-9 justify-center"
+                className={`flex h-9 shrink-0 cursor-pointer items-center rounded-full bg-[#141A17] text-xs font-extrabold text-[#BEF264] transition hover:bg-[#1E6B4B] hover:text-white ${dockExpanded
+                  ? "w-full justify-center gap-2 px-3"
+                  : "w-9 justify-center"
                   }`}
               >
-                <Plus size={16} strokeWidth={2} />
-                {dockExpanded && <span>New Project</span>}
+                <Plus size={16} strokeWidth={2} className="shrink-0" />
+                {dockExpanded && <span className="truncate">New Project</span>}
               </button>
             )}
 
             <button
               type="button"
               onClick={handleLogout}
+              onMouseEnter={(e) => showCollapsedTip(e, "Sign Out")}
+              onMouseLeave={hideCollapsedTip}
               aria-label="Sign Out"
-              title="Sign Out"
-              className={`flex cursor-pointer items-center rounded-full border border-[#D4DFD7] bg-[#EFF4F0] text-xs font-bold text-[#5C6B66] transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 ${dockExpanded
-                ? "w-full justify-center gap-2 px-3 py-2"
-                : "h-9 w-9 justify-center"
+              className={`flex h-9 shrink-0 cursor-pointer items-center rounded-full border border-[#D4DFD7] bg-[#EFF4F0] text-xs font-bold text-[#5C6B66] transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 ${dockExpanded
+                ? "w-full justify-center gap-2 px-3"
+                : "w-9 justify-center"
                 }`}
             >
-              <LogOut size={15} strokeWidth={1.85} />
-              {dockExpanded && <span>Sign Out</span>}
+              <LogOut size={15} strokeWidth={1.85} className="shrink-0" />
+              {dockExpanded && <span className="truncate">Sign Out</span>}
             </button>
           </div>
         </div>
       </aside>
 
+      {!dockExpanded && dockTooltip && (
+        <span
+          style={{ top: dockTooltip.top, left: dockTooltip.left }}
+          className="pointer-events-none fixed z-50 hidden -translate-y-1/2 whitespace-nowrap rounded-full bg-[#1E2422] px-3 py-1 text-[11px] font-bold text-white shadow-md lg:inline-block"
+        >
+          {dockTooltip.label}
+        </span>
+      )}
+
       {/* 3. MAIN CONTENT AREA */}
       <div
-        className={`relative min-h-screen w-full px-3 pb-8 pt-20 transition-all duration-200 sm:px-6 lg:pr-8 ${dockExpanded ? "lg:pl-60" : "lg:pl-24"
+        className={`relative min-h-screen w-full px-3 pb-8 pt-20 transition-all duration-200 sm:px-6 lg:pr-8 ${dockExpanded ? "lg:pl-64" : "lg:pl-24"
           }`}
       >
         <main className="min-w-0 w-full">

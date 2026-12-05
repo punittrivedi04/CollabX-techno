@@ -161,18 +161,40 @@ const sendViaSmtp = async ({ to, subject, html, text, bcc }) => {
     };
 };
 
+const escapeEmailHtml = (value) =>
+    String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
+const isSafeEmailHref = (value) => {
+    if (!value || typeof value !== "string") return false;
+    try {
+        const parsed = new URL(value.trim());
+        return parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+        return false;
+    }
+};
+
 const renderEmailShell = ({
     headline,
     subheadline = "Techno NJR Institute of Technology",
     bodyContent,
     badge = "COLLABX",
-}) => `
+}) => {
+    const safeHeadline = escapeEmailHtml(headline);
+    const safeSubheadline = escapeEmailHtml(subheadline);
+    const safeBadge = escapeEmailHtml(badge);
+    return `
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>${headline}</title>
+    <title>${safeHeadline}</title>
 </head>
 <body style="margin: 0; padding: 0; background-color: #09090b; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #f4f4f5;">
     <table width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color: #09090b; padding: 40px 10px;">
@@ -183,10 +205,10 @@ const renderEmailShell = ({
                     <tr>
                         <td align="center" style="padding: 35px 30px 20px; background: linear-gradient(180deg, #1c1917 0%, #141417 100%); border-bottom: 1px solid #27272a;">
                             <div style="display: inline-block; background-color: #dc2626; color: #ffffff; padding: 8px 18px; border-radius: 9999px; font-size: 11px; font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase; margin-bottom: 12px;">
-                                ${badge}
+                                ${safeBadge}
                             </div>
-                            <h1 style="margin: 0; font-size: 22px; font-weight: 700; color: #ffffff; letter-spacing: -0.5px;">${headline}</h1>
-                            <p style="margin: 6px 0 0; font-size: 12px; color: #a1a1aa;">${subheadline}</p>
+                            <h1 style="margin: 0; font-size: 22px; font-weight: 700; color: #ffffff; letter-spacing: -0.5px;">${safeHeadline}</h1>
+                            <p style="margin: 6px 0 0; font-size: 12px; color: #a1a1aa;">${safeSubheadline}</p>
                         </td>
                     </tr>
 
@@ -212,6 +234,7 @@ const renderEmailShell = ({
 </body>
 </html>
 `;
+};
 
 /**
  * Universal core email sender using Nodemailer SMTP.
@@ -232,7 +255,8 @@ export const sendEmail = async ({ to, subject, html, text, bcc }) => {
 
         if (process.env.NODE_ENV !== "production") {
             const recipients = Array.isArray(to) ? to.join(", ") : to || (Array.isArray(bcc) ? bcc.join(", ") : bcc);
-            console.log(`[CollabX Dev Mailer] (No SMTP configured) Recipient: ${recipients} | Subject: "${subject}"`);
+            const redactedSubject = String(subject || "").replace(/\b\d{4,8}\b/g, "******");
+            console.log(`[CollabX Dev Mailer] (No SMTP configured) Recipient: ${recipients} | Subject: "${redactedSubject}"`);
         }
         return {
             sent: false,
@@ -250,7 +274,7 @@ export const sendEmail = async ({ to, subject, html, text, bcc }) => {
 export const sendOtpEmail = async ({ to, name = "CollabX User", otp, purpose = "signup" }) => {
     try {
         if (process.env.NODE_ENV !== "production") {
-            console.log(`[CollabX Dev OTP] (${purpose}) ${to} -> ${otp}`);
+            console.log(`[CollabX Dev OTP] (${purpose}) ${to} -> ****** (redacted)`);
         }
 
         const isReset = purpose === "reset_password";
@@ -262,10 +286,12 @@ export const sendOtpEmail = async ({ to, name = "CollabX User", otp, purpose = "
         const subheadline = isReset
             ? "Use the verification code below to securely reset your password."
             : "Welcome to CollabX! Use the verification code below to activate your account.";
+        const safeName = escapeEmailHtml(name);
+        const safeOtp = escapeEmailHtml(otp);
 
         const bodyContent = `
             <p style="margin: 0 0 16px; font-size: 14px; line-height: 22px; color: #d4d4d8;">
-                Hello <strong style="color: #ffffff;">${name}</strong>,
+                Hello <strong style="color: #ffffff;">${safeName}</strong>,
             </p>
             <p style="margin: 0 0 24px; font-size: 14px; line-height: 22px; color: #a1a1aa;">
                 ${subheadline}
@@ -277,7 +303,7 @@ export const sendOtpEmail = async ({ to, name = "CollabX User", otp, purpose = "
                     One-Time Verification Code
                 </span>
                 <div style="font-size: 36px; font-weight: 800; letter-spacing: 10px; color: #ffffff; font-family: monospace; padding-left: 10px;">
-                    ${otp}
+                    ${safeOtp}
                 </div>
                 <span style="display: inline-block; margin-top: 10px; font-size: 12px; color: #fb7185; background-color: rgba(225, 29, 72, 0.1); border: 1px solid rgba(225, 29, 72, 0.2); padding: 4px 12px; border-radius: 9999px;">
                     ⏱ Valid for 2 minutes only
@@ -312,7 +338,7 @@ export const sendWelcomeEmail = async ({ to, name = "CollabX User", role = "stud
         }
 
         const clientUrl = getClientUrl();
-        const roleLabel = role ? role.toUpperCase() : "STUDENT";
+        const roleLabel = escapeEmailHtml(role ? role.toUpperCase() : "STUDENT");
         const subject = "Welcome to CollabX!";
         const headline = `Welcome to CollabX, ${name}!`;
 
@@ -364,13 +390,14 @@ export const sendAccountApprovalEmail = async ({ to, name = "CollabX User", role
         }
 
         const clientUrl = getClientUrl();
-        const roleLabel = role ? role.toUpperCase() : "STUDENT";
+        const roleLabel = escapeEmailHtml(role ? role.toUpperCase() : "STUDENT");
+        const safeName = escapeEmailHtml(name);
         const subject = "Your CollabX Account Has Been Approved!";
         const headline = "Account Approved & Activated";
 
         const bodyContent = `
             <p style="margin: 0 0 16px; font-size: 14px; line-height: 22px; color: #d4d4d8;">
-                Hello <strong style="color: #ffffff;">${name}</strong>,
+                Hello <strong style="color: #ffffff;">${safeName}</strong>,
             </p>
             <p style="margin: 0 0 20px; font-size: 14px; line-height: 22px; color: #a1a1aa;">
                 Great news! Your CollabX registration has been reviewed, approved, and officially classified by an administrator.
@@ -435,12 +462,16 @@ export const sendAnnouncementEmail = async ({
             ? `Posted by ${authorName} (${authorRole})`
             : `Published by ${authorName} (${authorRole})`;
 
-        const cleanContent = String(content || "").replace(/\n/g, "<br/>");
+        const cleanContent = escapeEmailHtml(content || "").replace(/\n/g, "<br/>");
+        const safeTitle = escapeEmailHtml(title);
+        const safeAuthorName = escapeEmailHtml(authorName);
+        const safeAuthorRole = escapeEmailHtml(authorRole);
+        const safeProjectTitle = projectTitle ? escapeEmailHtml(projectTitle) : null;
 
         const bodyContent = `
             <div style="margin-bottom: 20px;">
                 <h2 style="margin: 0 0 12px; font-size: 18px; color: #ffffff; font-weight: 700;">
-                    ${title}
+                    ${safeTitle}
                 </h2>
                 <div style="background-color: #1c1917; border-left: 4px solid #dc2626; border-radius: 0 10px 10px 0; padding: 16px 20px; margin: 16px 0; color: #e4e4e7; font-size: 14px; line-height: 24px;">
                     ${cleanContent}
@@ -448,8 +479,8 @@ export const sendAnnouncementEmail = async ({
             </div>
 
             <p style="margin: 16px 0 0; font-size: 12px; color: #71717a;">
-                Published by <strong style="color: #a1a1aa;">${authorName}</strong> · ${authorRole}
-                ${projectTitle ? ` · Project: <strong style="color: #a1a1aa;">${projectTitle}</strong>` : ""}
+                Published by <strong style="color: #a1a1aa;">${safeAuthorName}</strong> · ${safeAuthorRole}
+                ${safeProjectTitle ? ` · Project: <strong style="color: #a1a1aa;">${safeProjectTitle}</strong>` : ""}
             </p>
 
             <div style="text-align: center; margin: 28px 0 10px;">
@@ -509,14 +540,17 @@ export const sendNotificationEmail = async ({
     linkText = "View Details",
 }) => {
     try {
+        const safeMsg = escapeEmailHtml(message || "").replace(/\n/g, "<br/>");
+        const safeLinkText = escapeEmailHtml(linkText);
+        const validHref = isSafeEmailHref(link) ? escapeEmailHtml(link.trim()) : null;
         const bodyContent = `
             <p style="margin: 0 0 20px; font-size: 14px; line-height: 24px; color: #d4d4d8;">
-                ${String(message || "").replace(/\n/g, "<br/>")}
+                ${safeMsg}
             </p>
-            ${link ? `
+            ${validHref ? `
             <div style="text-align: center; margin: 25px 0 10px;">
-                <a href="${link}" style="display: inline-block; background-color: #dc2626; color: #ffffff; text-decoration: none; padding: 10px 24px; border-radius: 8px; font-size: 13px; font-weight: 700;">
-                    ${linkText} →
+                <a href="${validHref}" style="display: inline-block; background-color: #dc2626; color: #ffffff; text-decoration: none; padding: 10px 24px; border-radius: 8px; font-size: 13px; font-weight: 700;">
+                    ${safeLinkText} →
                 </a>
             </div>
             ` : ""}
@@ -538,14 +572,6 @@ export const sendNotificationEmail = async ({
 /**
  * 6. Team & Mentor Invitation Email (Supports Student Member, Team Leader, & Faculty Mentor invites)
  */
-const escapeEmailHtml = (value) =>
-    String(value ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
-
 export const sendInvitationEmail = async ({
     to,
     inviterName = "A team leader",

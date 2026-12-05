@@ -10,6 +10,7 @@ import {
   Edit2,
   LoaderCircle,
   Plus,
+  Search,
   Trash2,
   TrendingUp,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import { formatLocalDate, formatRelativeTimeLocal } from "../utils/formatTime";
 import { getErrorMessage, getInitials } from "../utils/portalHelpers";
 import { getEffectiveRole } from "../utils/roles";
 import {
+  ConfirmDialog,
   ErrorAlert,
   SuccessAlert,
   portalInputClass,
@@ -54,9 +56,12 @@ export default function WeeklyUpdatesPage() {
 
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [weekStart, setWeekStart] = useState(() => getMondayStr());
   const [weekEnd, setWeekEnd] = useState(() => shiftWeek(getMondayStr(), 6));
-  const [allWeeks, setAllWeeks] = useState(false);
+  const [allWeeks, setAllWeeks] = useState(
+    () => getEffectiveRole(currentUser) === "director",
+  );
 
   const writableProjects = useMemo(
     () => projects.filter((p) => Boolean(p.canWrite)),
@@ -75,6 +80,51 @@ export default function WeeklyUpdatesPage() {
   const [updates, setUpdates] = useState([]);
   const [weekActivities, setWeekActivities] = useState([]);
   const [weekTasks, setWeekTasks] = useState([]);
+
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const filteredUpdates = useMemo(() => {
+    if (!normalizedSearch) return updates;
+    return updates.filter((entry) => {
+      const mentorNames = Array.isArray(entry.mentors)
+        ? entry.mentors.map((m) => m.name).join(" ")
+        : entry.mentor?.name || "";
+      const haystack = [
+        entry.projectTitle,
+        entry.teamLeader?.name,
+        mentorNames,
+        entry.author?.name,
+        entry.doneThisWeek,
+        entry.plannedNextWeek,
+        entry.blockers,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(normalizedSearch);
+    });
+  }, [updates, normalizedSearch]);
+
+  const filteredWeekTasks = useMemo(() => {
+    if (!normalizedSearch) return weekTasks;
+    return weekTasks.filter((t) =>
+      [t.title, t.projectTitle, t.assigneeName, t.status]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(normalizedSearch),
+    );
+  }, [weekTasks, normalizedSearch]);
+
+  const filteredWeekActivities = useMemo(() => {
+    if (!normalizedSearch) return weekActivities;
+    return weekActivities.filter((a) =>
+      [a.description, a.projectTitle, a.userName, a.action]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(normalizedSearch),
+    );
+  }, [weekActivities, normalizedSearch]);
   const [summary, setSummary] = useState({
     weeklyReportCount: 0,
     activityCount: 0,
@@ -90,6 +140,7 @@ export default function WeeklyUpdatesPage() {
   const [editingEntry, setEditingEntry] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
+  const [confirmDeleteEntry, setConfirmDeleteEntry] = useState(null);
   const [form, setForm] = useState({
     projectId: "",
     doneThisWeek: "",
@@ -211,21 +262,29 @@ export default function WeeklyUpdatesPage() {
     setError("");
     setSuccess("");
     try {
+      const pctText = String(form.completionPct ?? "").trim();
       const payload = {
         doneThisWeek: form.doneThisWeek.trim(),
         plannedNextWeek: form.plannedNextWeek.trim(),
         blockers: form.blockers.trim(),
-        completionPct:
-          form.completionPct.trim() !== "" ? Number(form.completionPct) : null,
-        weekStart,
+        completionPct: pctText !== "" ? Number(pctText) : null,
+        ...(editingEntry ? {} : { weekStart }),
       };
 
       if (editingEntry) {
-        await api.patch(
+        const res = await api.patch(
           `/projects/${targetPid}/weekly-updates/${editingEntry.id}`,
           payload,
         );
-        setSuccess("Weekly update modified.");
+        const updatedItem = res.data?.update || res.data?.data || null;
+        if (updatedItem) {
+          setUpdates((prev) =>
+            prev.map((item) =>
+              String(item.id) === String(editingEntry.id) ? updatedItem : item,
+            ),
+          );
+        }
+        setSuccess(res.data?.message || "Weekly update modified.");
       } else {
         await api.post(`/projects/${targetPid}/weekly-updates`, payload);
         setSuccess("Weekly update submitted.");
@@ -248,6 +307,8 @@ export default function WeeklyUpdatesPage() {
   };
 
   const handleEdit = (entry) => {
+    setError("");
+    setSuccess("");
     setEditingEntry(entry);
     setComposerOpen(true);
     setForm({
@@ -260,11 +321,17 @@ export default function WeeklyUpdatesPage() {
           ? String(entry.completionPct)
           : "",
     });
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleDelete = async (entry) => {
+  const handleDelete = (entry) => {
     if (!canWrite || deletingId) return;
-    if (!window.confirm("Delete this weekly update entry?")) return;
+    setConfirmDeleteEntry(entry);
+  };
+
+  const executeDelete = async () => {
+    if (!canWrite || !confirmDeleteEntry || deletingId) return;
+    const entry = confirmDeleteEntry;
     setDeletingId(entry.id);
     setError("");
     setSuccess("");
@@ -273,9 +340,11 @@ export default function WeeklyUpdatesPage() {
         `/projects/${entry.projectId}/weekly-updates/${entry.id}`,
       );
       if (editingEntry?.id === entry.id) setEditingEntry(null);
+      setConfirmDeleteEntry(null);
       setSuccess("Weekly update deleted.");
       await loadWeeklyData();
     } catch (err) {
+      setConfirmDeleteEntry(null);
       setError(getErrorMessage(err, "Unable to delete weekly update."));
     } finally {
       setDeletingId(null);
@@ -301,6 +370,20 @@ export default function WeeklyUpdatesPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search
+              size={13}
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400"
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search project, leader, mentor..."
+              className="w-52 rounded-xl border border-black/15 bg-white py-2 pl-8 pr-3 text-xs font-medium text-neutral-900 outline-none focus:border-black/35 dark:border-white/15 dark:bg-[#101014] dark:text-white dark:focus:border-white/35"
+            />
+          </div>
+
           <select
             value={selectedProjectId}
             onChange={(e) => {
@@ -583,21 +666,27 @@ export default function WeeklyUpdatesPage() {
           {/* Posted Weekly Reports */}
           <div className="rounded-2xl border border-black/12 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
             <h2 className="mb-3 text-base font-extrabold text-neutral-950 dark:text-white">
-              Weekly Progress Reports ({updates.length})
+              Weekly Progress Reports ({filteredUpdates.length})
             </h2>
-            {updates.length === 0 ? (
+            {filteredUpdates.length === 0 ? (
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                No weekly update reports posted for this period yet.
+                {normalizedSearch
+                  ? "No weekly update reports match your search filter."
+                  : "No weekly update reports posted for this period yet."}
               </p>
             ) : (
               <div className="space-y-3">
-                {updates.map((entry) => {
+                {filteredUpdates.map((entry) => {
                   const rawRole = String(
                     entry.author?.role || "student",
                   ).toLowerCase();
                   const roleLabel = entry.isTeamLeader
                     ? "Team Leader"
                     : ROLE_LABELS[rawRole] || "Member";
+                  const mentorNames =
+                    Array.isArray(entry.mentors) && entry.mentors.length > 0
+                      ? entry.mentors.map((m) => m.name).join(", ")
+                      : entry.mentor?.name || "";
                   return (
                     <div
                       key={entry.id}
@@ -619,10 +708,29 @@ export default function WeeklyUpdatesPage() {
                               <span className="text-[11px] font-bold text-[#1E6B4B] dark:text-[#A3E635]">
                                 {entry.projectTitle}
                               </span>
+                              {entry.weekStart && (
+                                <span className="rounded-md border border-black/10 bg-white px-2 py-0.5 text-[10px] font-semibold text-neutral-600 dark:border-white/15 dark:bg-[#08080A] dark:text-neutral-300">
+                                  Week of {formatLocalDate(entry.weekStart)}
+                                </span>
+                              )}
                             </div>
-                            <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                              {formatRelativeTimeLocal(entry.createdAt)}
-                            </p>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                              <span>{formatRelativeTimeLocal(entry.createdAt)}</span>
+                              {entry.teamLeader?.name && (
+                                <span>
+                                  Leader:{" "}
+                                  <strong className="font-semibold text-neutral-700 dark:text-neutral-200">
+                                    {entry.teamLeader.name}
+                                  </strong>
+                                </span>
+                              )}
+                              <span>
+                                Mentor:{" "}
+                                <strong className="font-semibold text-neutral-700 dark:text-neutral-200">
+                                  {mentorNames || "Unassigned"}
+                                </strong>
+                              </span>
+                            </div>
                           </div>
                         </div>
 
@@ -703,15 +811,15 @@ export default function WeeklyUpdatesPage() {
           <div className="grid gap-6 lg:grid-cols-2">
             <div className="rounded-2xl border border-black/12 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
               <h2 className="mb-3 text-base font-extrabold text-neutral-950 dark:text-white">
-                Tasks Updated This Week ({weekTasks.length})
+                Tasks Updated This Week ({filteredWeekTasks.length})
               </h2>
-              {weekTasks.length === 0 ? (
+              {filteredWeekTasks.length === 0 ? (
                 <p className="text-xs text-neutral-500 dark:text-neutral-400">
                   No tasks created or updated in this week window.
                 </p>
               ) : (
                 <div className="max-h-[420px] divide-y divide-black/10 overflow-y-auto pr-1 dark:divide-white/10">
-                  {weekTasks.map((t) => (
+                  {filteredWeekTasks.map((t) => (
                     <div key={t.id} className="py-2.5 first:pt-0 last:pb-0">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-xs font-bold">{t.title}</p>
@@ -732,15 +840,15 @@ export default function WeeklyUpdatesPage() {
             <div className="rounded-2xl border border-black/12 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
               <h2 className="mb-3 flex items-center gap-2 text-base font-extrabold text-neutral-950 dark:text-white">
                 <Activity size={16} />
-                <span>All Project Logs This Week ({weekActivities.length})</span>
+                <span>All Project Logs This Week ({filteredWeekActivities.length})</span>
               </h2>
-              {weekActivities.length === 0 ? (
+              {filteredWeekActivities.length === 0 ? (
                 <p className="text-xs text-neutral-500 dark:text-neutral-400">
                   No workspace activity logged during this week.
                 </p>
               ) : (
                 <div className="max-h-[420px] divide-y divide-black/10 overflow-y-auto pr-1 dark:divide-white/10">
-                  {weekActivities.map((act) => (
+                  {filteredWeekActivities.map((act) => (
                     <div
                       key={act.id}
                       className="flex items-start justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
@@ -764,6 +872,17 @@ export default function WeeklyUpdatesPage() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteEntry)}
+        onClose={() => !deletingId && setConfirmDeleteEntry(null)}
+        onConfirm={executeDelete}
+        busy={Boolean(deletingId)}
+        tone="danger"
+        title="Delete Weekly Update"
+        confirmLabel="Delete Update"
+        message="Delete this weekly update entry? This action cannot be undone."
+      />
     </div>
   );
 }

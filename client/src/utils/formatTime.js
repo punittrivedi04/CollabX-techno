@@ -2,6 +2,9 @@ const HAS_TZ_REGEX = /(Z|(?:\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)[+-]\d{2}(?::?\d{2}
 const NAIVE_TS_REGEX =
   /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?$/;
 
+const IST_OFFSET_MS = 330 * 60 * 1000;
+export const APP_TIMEZONE = "Asia/Kolkata";
+
 const normalizeTzString = (str) => {
   let normalized = str.replace(/^(\d{4}-\d{2}-\d{2})\s+/, "$1T");
   // Normalize short PostgreSQL TIMESTAMPTZ offsets like '-08' or '+0530' -> '-08:00' / '+05:30'
@@ -11,11 +14,11 @@ const normalizeTzString = (str) => {
 };
 
 /**
- * Parse a timestamp cleanly into an exact instant:
+ * Parse a timestamp cleanly into an exact instant without double-shifting:
  * - Explicit offset/UTC strings ('Z', '-08', '-08:00', '+05:30', 'GMT', 'UTC') preserve exact instant.
  * - Timezone-naive SQL/ISO date-time strings ('YYYY-MM-DD HH:MM:SS' or 'YYYY-MM-DDTHH:MM:SS')
- *   are treated unambiguously as UTC so every browser converts them accurately to local time.
- * - Date-only calendar strings ('YYYY-MM-DD') stay local midnight to prevent date drift.
+ *   are treated unambiguously as UTC so every browser converts them accurately to IST (Asia/Kolkata).
+ * - Date-only calendar strings ('YYYY-MM-DD') stay anchored to IST midnight to prevent calendar date drift.
  */
 export function parseTimestamp(rawDate) {
   if (rawDate === null || rawDate === undefined || rawDate === "") return null;
@@ -38,15 +41,15 @@ export function parseTimestamp(rawDate) {
     return Number.isNaN(parsedTz.getTime()) ? null : parsedTz;
   }
 
-  // Naive SQL/ISO strings: date-time parses as UTC; date-only stays local calendar date
+  // Naive SQL/ISO strings: date-time parses as UTC; date-only anchors at IST midnight
   const naiveMatch = trimmed.match(NAIVE_TS_REGEX);
   if (naiveMatch) {
     const year = Number(naiveMatch[1]);
     const month = Number(naiveMatch[2]) - 1;
     const day = Number(naiveMatch[3]);
     if (naiveMatch[4] === undefined) {
-      const localDate = new Date(year, month, day, 0, 0, 0, 0);
-      return Number.isNaN(localDate.getTime()) ? null : localDate;
+      const istDate = new Date(Date.UTC(year, month, day, 0, 0, 0, 0) - IST_OFFSET_MS);
+      return Number.isNaN(istDate.getTime()) ? null : istDate;
     }
     const hour = Number(naiveMatch[4]);
     const minute = Number(naiveMatch[5] ?? 0);
@@ -63,13 +66,14 @@ export function parseTimestamp(rawDate) {
 }
 
 /**
- * Format timestamp dynamically in the viewer's current/local browser timezone.
+ * Format timestamp consistently in IST (Asia/Kolkata).
  */
 export function formatLocalDateTime(rawDate, options = {}) {
   const parsed = parseTimestamp(rawDate);
   if (!parsed) return "—";
 
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: APP_TIMEZONE,
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -84,7 +88,8 @@ export function formatLocalDate(rawDate, options = {}) {
   const parsed = parseTimestamp(rawDate);
   if (!parsed) return "—";
 
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: APP_TIMEZONE,
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -96,7 +101,8 @@ export function formatLocalTime(rawDate, options = {}) {
   const parsed = parseTimestamp(rawDate);
   if (!parsed) return "—";
 
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: APP_TIMEZONE,
     hour: "2-digit",
     minute: "2-digit",
     hour12: true,

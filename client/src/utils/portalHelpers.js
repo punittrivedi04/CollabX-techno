@@ -54,6 +54,9 @@ export function isValidHttpUrl(url) {
 
 export const isPresentHttpUrl = isValidHttpUrl;
 
+export const isCompletedTaskStatus = (status) =>
+  ["completed", "done"].includes(String(status || "").trim().toLowerCase());
+
 export function getTodayInputDate() {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
@@ -142,4 +145,79 @@ export function isProjectCompleted(item) {
   if (!item) return false;
   const status = resolveProjectStatus(item);
   return String(status).toLowerCase() === "completed";
+}
+
+/**
+ * Resolve the clean in-app destination route for a clicked notification
+ * according to the authenticated user's portal role.
+ */
+export function resolveNotificationRoute(notification, userRole = "student") {
+  const role = String(userRole || "student").toLowerCase().trim();
+  const normalizedRole =
+    role === "faculty" ? "mentor" : role === "coordinator" ? "admin" : role || "student";
+  const type = String(notification?.type || "").toLowerCase().trim();
+  const rawLink = typeof notification?.link === "string" ? notification.link.trim() : "";
+  const projectId =
+    notification?.metadata?.projectId || notification?.projectId || notification?.project || null;
+
+  const isDirectorRole = normalizedRole === "director";
+
+  if (type.includes("requirement")) return "/requirements";
+  if (type.includes("meeting")) return isDirectorRole ? "/weekly-updates" : "/calendar";
+  if (type.includes("weekly_update")) return "/weekly-updates";
+  if (type.includes("leaderboard")) return "/leaderboard";
+
+  if (type.includes("task") || type === "reminder") {
+    if (isDirectorRole) return "/director/reports";
+    if (normalizedRole === "mentor") return "/mentor/tasks";
+    return "/tasks";
+  }
+
+  if (
+    type.includes("team") ||
+    type.includes("removal") ||
+    type.includes("mentor_") ||
+    type === "invitation"
+  ) {
+    if (isDirectorRole) return "/director";
+    if (normalizedRole === "mentor") {
+      return projectId && !type.includes("declined") && type !== "mentor_invitation"
+        ? `/mentor/teams/${projectId}`
+        : "/mentor/teams";
+    }
+    if (normalizedRole === "admin") {
+      return projectId ? `/admin/teams/${projectId}` : "/admin/teams";
+    }
+    return type === "invitation" || type.includes("invitation") ? "/notifications" : "/team";
+  }
+
+  if (type === "project_updated" || type.includes("project")) {
+    if (isDirectorRole) return "/director/reports";
+    if (normalizedRole === "mentor") {
+      return projectId ? `/mentor/teams/${projectId}` : "/mentor/teams";
+    }
+    return "/projects";
+  }
+
+  if (type === "announcement") {
+    if (normalizedRole === "mentor") return "/mentor/announcements";
+    if (normalizedRole === "admin") return "/admin/announcements";
+    if (isDirectorRole) return "/director";
+    return "/dashboard";
+  }
+
+  if (rawLink && rawLink.startsWith("/")) {
+    if (isDirectorRole && rawLink.startsWith("/calendar")) {
+      return "/weekly-updates";
+    }
+    if (isDirectorRole && ["/tasks", "/projects", "/team", "/chat"].some((p) => rawLink.startsWith(p))) {
+      return "/director/reports";
+    }
+    if (normalizedRole === "mentor" && rawLink === "/tasks") return "/mentor/tasks";
+    if (normalizedRole === "mentor" && rawLink === "/team") return "/mentor/teams";
+    if (normalizedRole === "admin" && rawLink === "/team") return "/admin/teams";
+    return rawLink;
+  }
+
+  return null;
 }

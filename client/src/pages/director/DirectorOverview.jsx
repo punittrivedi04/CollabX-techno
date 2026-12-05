@@ -5,6 +5,7 @@ import {
   Award,
   BarChart3,
   CheckCircle2,
+  ClipboardList,
   GraduationCap,
   RefreshCw,
   ShieldCheck,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 
 import api from "../../services/api";
+import { formatRelativeTimeLocal } from "../../utils/formatTime";
 import {
   calculateProjectProgress,
   formatDate,
@@ -42,6 +44,7 @@ function NeutralBadge({ children, className = "" }) {
 
 export default function DirectorOverview() {
   const [data, setData] = useState(null);
+  const [weeklyUpdates, setWeeklyUpdates] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -56,8 +59,16 @@ export default function DirectorOverview() {
     else setLoading(true);
     setError("");
     try {
-      const res = await api.get("/director/overview");
+      const [res, updRes] = await Promise.all([
+        api.get("/director/overview"),
+        api
+          .get("/weekly-updates", { params: { allWeeks: "true" } })
+          .catch(() => ({ data: { updates: [] } })),
+      ]);
       setData(res.data?.data || res.data || null);
+      setWeeklyUpdates(
+        Array.isArray(updRes.data?.updates) ? updRes.data.updates : [],
+      );
     } catch (err) {
       setError(getErrorMessage(err, "Unable to load executive overview."));
     } finally {
@@ -138,7 +149,14 @@ export default function DirectorOverview() {
           </p>
         </div>
 
-        <div className="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:items-center">
+        <div className="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+          <Link
+            to="/weekly-updates"
+            className={`${portalSecondaryBtnClass} w-full justify-center rounded-xl border-black/15 bg-white text-neutral-900 hover:border-black/35 hover:bg-neutral-50 dark:!border-white/15 dark:!bg-[#08080A] dark:!text-white dark:hover:!bg-[#141418] sm:w-auto`}
+          >
+            <ClipboardList size={15} strokeWidth={1.85} />
+            <span>Weekly Updates</span>
+          </Link>
           <Link
             to="/director/students"
             className={`${portalSecondaryBtnClass} w-full justify-center rounded-xl border-black/15 bg-white text-neutral-900 hover:border-black/35 hover:bg-neutral-50 dark:!border-white/15 dark:!bg-[#08080A] dark:!text-white dark:hover:!bg-[#141418] sm:w-auto`}
@@ -372,6 +390,87 @@ export default function DirectorOverview() {
               )}
             </SectionCard>
           </div>
+
+          {/* Recent Weekly Progress Updates */}
+          <SectionCard
+            title="Recent Weekly Progress Updates"
+            subtitle="Latest mentor and team leader weekly progress submissions across institute projects"
+            action={
+              <Link
+                to="/weekly-updates"
+                className="text-xs font-bold text-neutral-950 underline underline-offset-4 hover:opacity-75 dark:text-white"
+              >
+                View All →
+              </Link>
+            }
+            className="dark:!border-white/12 dark:!bg-[#08080A]"
+          >
+            {weeklyUpdates.length === 0 ? (
+              <EmptyState
+                icon={ClipboardList}
+                title="No weekly progress updates yet"
+                description="Team leaders and faculty mentors have not posted any weekly updates yet."
+              />
+            ) : (
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {weeklyUpdates.slice(0, 6).map((upd) => {
+                  const mentorNames =
+                    Array.isArray(upd.mentors) && upd.mentors.length > 0
+                      ? upd.mentors.map((m) => m.name).join(", ")
+                      : upd.mentor?.name || "Unassigned";
+                  return (
+                    <div
+                      key={upd.id}
+                      onClick={() => {
+                        if (upd.projectId) {
+                          setInspectProjectId(upd.projectId);
+                          setInspectMentorId(null);
+                          setInspectStudentId(null);
+                        }
+                      }}
+                      className="group cursor-pointer rounded-xl border border-black/10 bg-neutral-50 p-3.5 transition hover:border-black/35 hover:bg-white dark:border-white/10 dark:bg-[#101014] dark:hover:border-white/35 dark:hover:bg-[#14141A]"
+                      title="Click to inspect Project details"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-extrabold text-neutral-950 group-hover:underline dark:text-white">
+                            {upd.projectTitle}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                            {upd.author?.name || "Member"}
+                            {upd.weekStart
+                              ? ` · Week of ${formatDate(upd.weekStart)}`
+                              : ` · ${formatRelativeTimeLocal(upd.createdAt)}`}
+                          </p>
+                        </div>
+                        {upd.completionPct !== null &&
+                          upd.completionPct !== undefined && (
+                            <NeutralBadge>{upd.completionPct}%</NeutralBadge>
+                          )}
+                      </div>
+
+                      <p className="mt-2 line-clamp-2 text-xs text-neutral-700 dark:text-neutral-300">
+                        {upd.doneThisWeek}
+                      </p>
+
+                      {upd.blockers && (
+                        <p className="mt-1.5 line-clamp-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                          Blocker: {upd.blockers}
+                        </p>
+                      )}
+
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-black/8 pt-2 text-[10px] text-neutral-500 dark:border-white/8 dark:text-neutral-400">
+                        <span className="truncate">
+                          Leader: {upd.teamLeader?.name || "—"}
+                        </span>
+                        <span className="truncate">Mentor: {mentorNames}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </SectionCard>
         </>
       )}
 

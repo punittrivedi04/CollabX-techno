@@ -1,7 +1,7 @@
 import pool from "../config/db.js";
 import { parsePositiveInt, escapeLikePattern } from "../utils/formatters.js";
 import { readCache, aggregateCache } from "../utils/microCache.js";
-import { NON_AUTH_ACTIVITY_PREDICATE } from "../utils/activityLogger.js";
+import { formatActivityRow, NON_AUTH_ACTIVITY_PREDICATE } from "../utils/activityLogger.js";
 import { getProjectMentors } from "../utils/projectMentors.js";
 
 const ALLOWED_DIRECTOR_STUDENT_STATUSES = new Set(["all", "active", "inactive"]);
@@ -32,26 +32,6 @@ const parseCohortFromEmail = (email) => {
         label: `${batchYear} - ${department}`,
     };
 };
-
-const formatActivityRow = (a) => ({
-    id: a.id,
-    _id: a.id,
-    projectId: a.project_id || null,
-    projectTitle: a.project_title || null,
-    user: a.user_id
-        ? {
-            id: a.user_id,
-            _id: a.user_id,
-            name: a.user_name || "User",
-            role: a.user_role || "student",
-        }
-        : null,
-    action: a.action,
-    description: a.description,
-    entityType: a.entity_type,
-    entityId: a.entity_id,
-    createdAt: a.created_at,
-});
 
 const buildCohortProgress = (studentsRows, projectMemberRows, taskRows) => {
     const studentCohort = new Map();
@@ -191,15 +171,15 @@ export const getDirectorOverview = async (req, res, next) => {
                                SELECT COUNT(DISTINCT sid)::int FROM (
                                    SELECT s.id AS sid FROM users s WHERE s.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
                                    UNION
-                                   SELECT p.owner_id AS sid FROM projects p JOIN users s ON s.id = p.owner_id WHERE p.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
+                                   SELECT p.owner_id AS sid FROM projects p JOIN users s ON s.id = p.owner_id WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id) AND LOWER(COALESCE(s.role, 'student')) = 'student'
                                    UNION
-                                   SELECT pm.user_id AS sid FROM project_members pm JOIN projects p ON p.id = pm.project_id JOIN users s ON s.id = pm.user_id WHERE p.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
+                                   SELECT pm.user_id AS sid FROM project_members pm JOIN projects p ON p.id = pm.project_id JOIN users s ON s.id = pm.user_id WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id) AND LOWER(COALESCE(s.role, 'student')) = 'student'
                                ) stu
                            ) AS student_count,
-                           (SELECT COUNT(*)::int FROM projects p WHERE p.mentor_id = m.id) AS team_count,
+                           (SELECT COUNT(*)::int FROM project_mentors pmn WHERE pmn.user_id = m.id) AS team_count,
                            (
                                SELECT COUNT(*)::int FROM projects p
-                               WHERE p.mentor_id = m.id
+                               WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id)
                                  AND NOT (
                                      p.status = 'Completed'
                                      AND (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id) >= 1
@@ -208,14 +188,14 @@ export const getDirectorOverview = async (req, res, next) => {
                            ) AS active_projects,
                            (
                                SELECT COUNT(*)::int FROM projects p
-                               WHERE p.mentor_id = m.id
+                               WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id)
                                  AND p.status = 'Completed'
                                  AND (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id) >= 1
                                  AND (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id AND t.status = 'Completed') = (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id)
                            ) AS completed_projects,
                            (
                                SELECT COUNT(*)::int FROM projects p
-                               WHERE p.mentor_id = m.id
+                               WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id)
                                  AND p.deadline IS NOT NULL AND p.deadline < NOW()
                                  AND NOT (
                                      p.status = 'Completed'
@@ -236,7 +216,7 @@ export const getDirectorOverview = async (req, res, next) => {
                                    ), 0
                                )
                                FROM projects p
-                               WHERE p.mentor_id = m.id
+                               WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id)
                            ) AS avg_progress
                     FROM users m
                     WHERE LOWER(m.role) IN ('mentor', 'faculty')
@@ -246,12 +226,19 @@ export const getDirectorOverview = async (req, res, next) => {
                 pool.query(`
                     SELECT p.id, p.title, p.status, p.priority, p.progress, p.deadline,
                            o.id AS owner_id, o.name AS owner_name,
-                           m.id AS mentor_id, m.name AS mentor_name,
+                           pmn.mentor_id, pmn.mentor_name,
                            (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id) AS total_tasks,
                            (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id AND t.status = 'Completed') AS completed_tasks
                     FROM projects p
                     LEFT JOIN users o ON o.id = p.owner_id
-                    LEFT JOIN users m ON m.id = p.mentor_id
+                    LEFT JOIN LATERAL (
+                        SELECT mu.id AS mentor_id, mu.name AS mentor_name
+                        FROM project_mentors pmx
+                        JOIN users mu ON mu.id = pmx.user_id
+                        WHERE pmx.project_id = p.id
+                        ORDER BY pmx.created_at ASC, pmx.user_id ASC
+                        LIMIT 1
+                    ) pmn ON TRUE
                     WHERE NOT (
                         p.status = 'Completed'
                         AND (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id) >= 1
@@ -444,7 +431,7 @@ export const getDirectorReports = async (req, res, next) => {
             }
             if (mentorId) {
                 projParams.push(mentorId);
-                projConditions.push(`p.mentor_id = $${projParams.length}`);
+                projConditions.push(`EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $${projParams.length})`);
             }
 
             const [
@@ -496,22 +483,22 @@ export const getDirectorReports = async (req, res, next) => {
                                SELECT COUNT(DISTINCT sid)::int FROM (
                                    SELECT s.id AS sid FROM users s WHERE s.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
                                    UNION
-                                   SELECT p.owner_id AS sid FROM projects p JOIN users s ON s.id = p.owner_id WHERE p.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
+                                   SELECT p.owner_id AS sid FROM projects p JOIN users s ON s.id = p.owner_id WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id) AND LOWER(COALESCE(s.role, 'student')) = 'student'
                                    UNION
-                                   SELECT pm.user_id AS sid FROM project_members pm JOIN projects p ON p.id = pm.project_id JOIN users s ON s.id = pm.user_id WHERE p.mentor_id = m.id AND LOWER(COALESCE(s.role, 'student')) = 'student'
+                                   SELECT pm.user_id AS sid FROM project_members pm JOIN projects p ON p.id = pm.project_id JOIN users s ON s.id = pm.user_id WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id) AND LOWER(COALESCE(s.role, 'student')) = 'student'
                                ) stu
                            ) AS student_count,
-                           (SELECT COUNT(*)::int FROM projects p WHERE p.mentor_id = m.id) AS team_count,
+                           (SELECT COUNT(*)::int FROM project_mentors pmn WHERE pmn.user_id = m.id) AS team_count,
                            (
                                SELECT COUNT(*)::int FROM projects p
-                               WHERE p.mentor_id = m.id
+                               WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id)
                                  AND p.status = 'Completed'
                                  AND (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id) >= 1
                                  AND (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id AND t.status = 'Completed') = (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id)
                            ) AS completed_projects,
                            (
                                SELECT COUNT(*)::int FROM projects p
-                               WHERE p.mentor_id = m.id
+                               WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id)
                                  AND NOT (
                                      p.status = 'Completed'
                                      AND (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id) >= 1
@@ -520,7 +507,7 @@ export const getDirectorReports = async (req, res, next) => {
                            ) AS active_projects,
                            (
                                SELECT COUNT(*)::int FROM projects p
-                               WHERE p.mentor_id = m.id
+                               WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id)
                                  AND p.deadline IS NOT NULL AND p.deadline < NOW()
                                  AND NOT (
                                      p.status = 'Completed'
@@ -541,7 +528,7 @@ export const getDirectorReports = async (req, res, next) => {
                                    ), 0
                                )
                                FROM projects p
-                               WHERE p.mentor_id = m.id
+                               WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = m.id)
                            ) AS avg_progress
                     FROM users m
                     WHERE LOWER(m.role) IN ('mentor', 'faculty')
@@ -551,7 +538,7 @@ export const getDirectorReports = async (req, res, next) => {
                 pool.query(
                     `SELECT p.id, p.title, p.status, p.priority, p.progress, p.deadline, p.created_at,
                             o.id AS owner_id, o.name AS owner_name,
-                            m.id AS mentor_id, m.name AS mentor_name,
+                            pmn.mentor_id, pmn.mentor_name,
                             (
                                 SELECT COUNT(DISTINCT uid)::int FROM (
                                     SELECT pm.user_id AS uid FROM project_members pm WHERE pm.project_id = p.id
@@ -563,7 +550,14 @@ export const getDirectorReports = async (req, res, next) => {
                             (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id AND t.status = 'Completed') AS completed_tasks
                      FROM projects p
                      LEFT JOIN users o ON o.id = p.owner_id
-                     LEFT JOIN users m ON m.id = p.mentor_id
+                     LEFT JOIN LATERAL (
+                         SELECT mu.id AS mentor_id, mu.name AS mentor_name
+                         FROM project_mentors pmx
+                         JOIN users mu ON mu.id = pmx.user_id
+                         WHERE pmx.project_id = p.id
+                         ORDER BY pmx.created_at ASC, pmx.user_id ASC
+                         LIMIT 1
+                     ) pmn ON TRUE
                      WHERE ${projConditions.join(" AND ")}
                      ORDER BY p.deadline ASC NULLS LAST, p.progress ASC
                      LIMIT 200;`,
@@ -765,12 +759,10 @@ export const getDirectorProjectById = async (req, res, next) => {
                 `SELECT p.id, p.title, p.description, p.status, p.priority, p.deadline, p.created_at,
                         p.ppt_url, p.demo_url, p.github_url,
                         o.id AS owner_id, o.name AS owner_name, o.email AS owner_email, o.roll_no AS owner_roll_no,
-                        m.id AS mentor_id, m.name AS mentor_name, m.email AS mentor_email,
                         (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id) AS total_tasks,
-                        (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id AND t.status = 'Completed') AS completed_tasks
+                        (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = p.id AND LOWER(TRIM(COALESCE(t.status, ''))) IN ('completed', 'done')) AS completed_tasks
                  FROM projects p
                  LEFT JOIN users o ON o.id = p.owner_id
-                 LEFT JOIN users m ON m.id = p.mentor_id
                  WHERE p.id = $1;`,
                 [projectId]
             );
@@ -806,15 +798,7 @@ export const getDirectorProjectById = async (req, res, next) => {
                 }
                 : null;
 
-            const mentor = projectMentors[0]
-                ? projectMentors[0]
-                : p.mentor_id
-                  ? {
-                      id: p.mentor_id,
-                      name: p.mentor_name || "Mentor",
-                      email: p.mentor_email || "",
-                    }
-                  : null;
+            const mentor = projectMentors[0] || null;
 
             const members = membersRes.rows
                 .filter((m) => String(m.id) !== String(p.owner_id))
@@ -898,7 +882,7 @@ export const getDirectorMentorById = async (req, res, next) => {
                         ) sub) AS member_count
                  FROM projects p
                  LEFT JOIN users o ON o.id = p.owner_id
-                 WHERE (p.mentor_id = $1 OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1))
+                 WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1)
                  ORDER BY p.deadline ASC NULLS LAST, p.id DESC;`,
                 [mentorId]
             );
@@ -999,7 +983,7 @@ export const getDirectorStudentById = async (req, res, next) => {
                 pool.query(
                     `SELECT DISTINCT p.*,
                             o.name AS owner_name, o.email AS owner_email,
-                            m.name AS mentor_name, m.email AS mentor_email,
+                            m.mentor_id, m.mentor_name, m.mentor_email,
                             (p.owner_id = $1 OR EXISTS (
                                 SELECT 1 FROM project_members pm_leader
                                 WHERE pm_leader.project_id = p.id
@@ -1011,7 +995,14 @@ export const getDirectorStudentById = async (req, res, next) => {
                      FROM projects p
                      LEFT JOIN project_members pm ON pm.project_id = p.id
                      LEFT JOIN users o ON o.id = p.owner_id
-                     LEFT JOIN users m ON m.id = p.mentor_id
+                     LEFT JOIN LATERAL (
+                         SELECT mu.id AS mentor_id, mu.name AS mentor_name, mu.email AS mentor_email
+                         FROM project_mentors pmx
+                         JOIN users mu ON mu.id = pmx.user_id
+                         WHERE pmx.project_id = p.id
+                         ORDER BY pmx.created_at ASC, pmx.user_id ASC
+                         LIMIT 1
+                     ) m ON TRUE
                      WHERE (p.owner_id = $1 OR pm.user_id = $1)
                        AND (p.status IS NULL OR LOWER(TRIM(p.status)) != 'archived')
                      ORDER BY p.created_at DESC;`,
@@ -1253,8 +1244,8 @@ export const getDirectorStudents = async (req, res, next) => {
             const studentIds = students.map((s) => s.id);
             const [projectsRes, tasksRes] = await Promise.all([
                 pool.query(
-                    `SELECT DISTINCT p.id, p.title, p.status, p.progress, p.deadline, p.owner_id, p.mentor_id,
-                            m.name AS mentor_name, m.email AS mentor_email,
+                    `SELECT DISTINCT p.id, p.title, p.status, p.progress, p.deadline, p.owner_id,
+                            pmn.mentor_name, pmn.mentor_email,
                             (p.owner_id = s.sid OR EXISTS (
                                 SELECT 1 FROM project_members pm_leader
                                 WHERE pm_leader.project_id = p.id AND pm_leader.user_id = s.sid AND LOWER(TRIM(pm_leader.role)) = 'leader'
@@ -1271,7 +1262,14 @@ export const getDirectorStudents = async (req, res, next) => {
                          WHERE pm.user_id = ANY($1) AND (p2.status IS NULL OR LOWER(TRIM(p2.status)) != 'archived')
                      ) s
                      JOIN projects p ON p.id = s.pid
-                     LEFT JOIN users m ON m.id = p.mentor_id
+                     LEFT JOIN LATERAL (
+                         SELECT mu.name AS mentor_name, mu.email AS mentor_email
+                         FROM project_mentors pmx
+                         JOIN users mu ON mu.id = pmx.user_id
+                         WHERE pmx.project_id = p.id
+                         ORDER BY pmx.created_at ASC, pmx.user_id ASC
+                         LIMIT 1
+                     ) pmn ON TRUE
                      WHERE (p.status IS NULL OR LOWER(TRIM(p.status)) != 'archived')
                      ORDER BY p.id ASC;`,
                     [studentIds]

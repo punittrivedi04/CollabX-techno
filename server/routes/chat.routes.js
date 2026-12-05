@@ -22,12 +22,12 @@ router.get("/:projectId", requireProjectMember("projectId"), getChatMessages);
 router.post("/:projectId/messages", requireProjectMember("projectId"), sendChatMessage);
 router.post("/:projectId", requireProjectMember("projectId"), sendChatMessage);
 
-// Edit own message
-router.patch("/:projectId/messages/:messageId", editChatMessage);
-router.patch("/:projectId/:messageId", editChatMessage);
+// Edit own message (must still have active project membership)
+router.patch("/:projectId/messages/:messageId", requireProjectMember("projectId"), editChatMessage);
+router.patch("/:projectId/:messageId", requireProjectMember("projectId"), editChatMessage);
 
-// Delete message
-router.delete("/:projectId/messages/:messageId", deleteChatMessage);
-router.delete("/:projectId/:messageId", deleteChatMessage);
+// Delete message (must still have active project membership)
+router.delete("/:projectId/messages/:messageId", requireProjectMember("projectId"), deleteChatMessage);
+router.delete("/:projectId/:messageId", requireProjectMember("projectId"), deleteChatMessage);
 
 export default router;

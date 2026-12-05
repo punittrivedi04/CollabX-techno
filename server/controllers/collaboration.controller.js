@@ -1,8 +1,11 @@
 import pool, { ensureCollaborationTables } from "../config/db.js";
-import { parsePositiveInt, isPresentHttpUrl } from "../utils/formatters.js";
+import { parsePositiveInt, isPresentHttpUrl, escapeLikePattern } from "../utils/formatters.js";
 import { invalidateAllCaches } from "../utils/microCache.js";
 import logActivity from "../utils/activityLogger.js";
-import { getProjectMentorIds, isUserProjectMentor } from "../utils/projectMentors.js";
+import { getProjectMentorIds, getProjectMentorsMap, isUserProjectMentor } from "../utils/projectMentors.js";
+import { isDirector } from "../middleware/directorGuard.js";
+import { parseTimestamp, toUtcIsoTimestamp, formatIST } from "../utils/formatTime.js";
+import { notifyUsers } from "../utils/notifications.js";
 
 const VALID_MEETING_TYPES = new Set(["meeting", "milestone", "deadline"]);
 const MENTOR_ROLES = new Set(["mentor", "faculty"]);
@@ -60,33 +63,59 @@ const computeWeekStartDate = (rawWeekStart) => {
     return `${monday.getFullYear()}-${String(monday.getMonth() + 1).padStart(2, "0")}-${String(monday.getDate()).padStart(2, "0")}`;
 };
 
-const formatWeeklyUpdateRow = (row) => ({
-    id: row.id,
-    _id: row.id,
-    projectId: row.project_id,
-    projectTitle: row.project_title || "",
-    authorId: row.author_id,
-    author: row.author_id
-        ? {
-              id: row.author_id,
-              _id: row.author_id,
-              name: row.author_name || "Member",
-              email: row.author_email || "",
-              role: getEffectiveRole({ role: row.author_role }),
-          }
-        : null,
-    isTeamLeader: Boolean(row.project_owner_id && Number(row.project_owner_id) === Number(row.author_id)),
-    doneThisWeek: row.done_this_week || "",
-    plannedNextWeek: row.planned_next_week || "",
-    blockers: row.blockers || "",
-    completionPct:
-        row.completion_pct !== null && row.completion_pct !== undefined
-            ? Number(row.completion_pct)
+const computeProjectProgressPct = (projectStatus, totalTasks, completedTasks) => {
+    const total = Number(totalTasks || 0);
+    const completed = Number(completedTasks || 0);
+    if (total > 0) return Math.min(100, Math.round((completed / total) * 100));
+    return String(projectStatus || "").trim().toLowerCase() === "completed" ? 100 : 0;
+};
+
+const formatWeeklyUpdateRow = (row, mentors = []) => {
+    const cleanMentors = Array.isArray(mentors) ? mentors : [];
+    const totalTasks = Number(row.project_total_tasks || 0);
+    const completedTasks = Number(row.project_completed_tasks || 0);
+    return {
+        id: row.id,
+        _id: row.id,
+        projectId: row.project_id,
+        projectTitle: row.project_title || "",
+        projectStatus: row.project_status || "Planning",
+        projectProgress: computeProjectProgressPct(row.project_status, totalTasks, completedTasks),
+        teamLeader:
+            row.project_owner_id &&
+            (!row.owner_role || String(row.owner_role).trim().toLowerCase() === "student")
+                ? {
+                      id: row.project_owner_id,
+                      _id: row.project_owner_id,
+                      name: row.owner_name || "Unassigned",
+                      email: row.owner_email || "",
+                  }
+                : null,
+        mentor: cleanMentors[0] || null,
+        mentors: cleanMentors,
+        authorId: row.author_id,
+        author: row.author_id
+            ? {
+                  id: row.author_id,
+                  _id: row.author_id,
+                  name: row.author_name || "Member",
+                  email: row.author_email || "",
+                  role: getEffectiveRole({ role: row.author_role }),
+              }
             : null,
-    weekStart: row.week_start || null,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-});
+        isTeamLeader: Boolean(row.project_owner_id && Number(row.project_owner_id) === Number(row.author_id)),
+        doneThisWeek: row.done_this_week || "",
+        plannedNextWeek: row.planned_next_week || "",
+        blockers: row.blockers || "",
+        completionPct:
+            row.completion_pct !== null && row.completion_pct !== undefined
+                ? Number(row.completion_pct)
+                : null,
+        weekStart: row.week_start || null,
+        createdAt: toUtcIsoTimestamp(row.created_at) || row.created_at,
+        updatedAt: toUtcIsoTimestamp(row.updated_at) || row.updated_at,
+    };
+};
 
 const formatMeetingRow = (row) => ({
     id: row.id,
@@ -96,7 +125,7 @@ const formatMeetingRow = (row) => ({
     title: row.title,
     description: row.description || "",
     meetingType: row.meeting_type || "meeting",
-    scheduledAt: row.scheduled_at,
+    scheduledAt: toUtcIsoTimestamp(row.scheduled_at) || row.scheduled_at,
     durationMinutes: Number(row.duration_minutes) || 30,
     meetingLink: row.meeting_link || "",
     location: row.location || "",
@@ -110,41 +139,24 @@ const formatMeetingRow = (row) => ({
               role: getEffectiveRole({ role: row.creator_role }),
           }
         : null,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    createdAt: toUtcIsoTimestamp(row.created_at) || row.created_at,
+    updatedAt: toUtcIsoTimestamp(row.updated_at) || row.updated_at,
 });
 
-const notifyUsersBatch = async ({ io, userIds, title, message, type, projectId, eventName, eventPayload }) => {
-    for (const uid of userIds) {
-        if (!uid) continue;
-        try {
-            const { rows } = await pool.query(
-                `INSERT INTO notifications (user_id, title, message, type, is_read, created_at)
-                 VALUES ($1, $2, $3, $4, FALSE, NOW())
-                 RETURNING id, title, message, type, is_read, created_at;`,
-                [uid, title, message, type]
-            );
-            if (io) {
-                if (rows[0]) {
-                    io.to(`user:${uid}`).emit("notification:new", {
-                        id: rows[0].id,
-                        _id: rows[0].id,
-                        title: rows[0].title,
-                        message: rows[0].message,
-                        type: rows[0].type,
-                        project: projectId,
-                        isRead: false,
-                        createdAt: rows[0].created_at,
-                    });
-                }
-                if (eventName) {
-                    io.to(`user:${uid}`).emit(eventName, eventPayload || { projectId });
-                }
-            }
-        } catch (err) {
-            console.warn("[Collaboration Notification Notice]", err.message);
-        }
-    }
+const notifyUsersBatch = async ({ io, userIds, title, message, type, link = null, metadata = null, projectId, eventName, eventPayload }) => {
+    const normalizedUserIds = Array.isArray(userIds) ? userIds : Array.from(userIds || []);
+    await notifyUsers({
+        io,
+        userIds: normalizedUserIds,
+        title,
+        message,
+        type,
+        link,
+        metadata,
+        projectId,
+        eventName,
+        eventPayload,
+    });
 };
 
 const collectProjectAudience = async (projectId, { includeAdmins = false, excludeUserId = null } = {}) => {
@@ -165,7 +177,7 @@ const collectProjectAudience = async (projectId, { includeAdmins = false, exclud
     for (const a of adminsRes.rows) recipientIds.add(Number(a.id));
     if (excludeUserId) recipientIds.delete(Number(excludeUserId));
 
-    return { project, recipientIds };
+    return { project, recipientIds: [...recipientIds] };
 };
 
 // ==========================================
@@ -180,18 +192,33 @@ export const getProjectWeeklyUpdates = async (req, res, next) => {
             return res.status(400).json({ success: false, message: "Valid project ID is required" });
         }
 
-        const { rows } = await pool.query(
-            `SELECT w.*, p.title AS project_title, p.owner_id AS project_owner_id,
-                    u.name AS author_name, u.email AS author_email, u.role AS author_role
-             FROM weekly_updates w
-             JOIN projects p ON p.id = w.project_id
-             LEFT JOIN users u ON u.id = w.author_id
-             WHERE w.project_id = $1
-             ORDER BY w.created_at DESC, w.id DESC;`,
-            [projectId]
-        );
+        const [{ rows }, mentorsMap] = await Promise.all([
+            pool.query(
+                `SELECT w.*, p.title AS project_title, p.status AS project_status, p.owner_id AS project_owner_id,
+                        o.name AS owner_name, o.email AS owner_email, o.role AS owner_role,
+                        COALESCE(ts.total_tasks, 0) AS project_total_tasks,
+                        COALESCE(ts.completed_tasks, 0) AS project_completed_tasks,
+                        u.name AS author_name, u.email AS author_email, u.role AS author_role
+                 FROM weekly_updates w
+                 JOIN projects p ON p.id = w.project_id
+                 LEFT JOIN users o ON o.id = p.owner_id AND LOWER(COALESCE(o.role, 'student')) = 'student'
+                 LEFT JOIN (
+                     SELECT project_id,
+                            COUNT(*)::int AS total_tasks,
+                            COUNT(*) FILTER (WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('completed', 'done'))::int AS completed_tasks
+                     FROM tasks
+                     GROUP BY project_id
+                 ) ts ON ts.project_id = p.id
+                 LEFT JOIN users u ON u.id = w.author_id
+                 WHERE w.project_id = $1
+                 ORDER BY w.created_at DESC, w.id DESC;`,
+                [projectId]
+            ),
+            getProjectMentorsMap([projectId]),
+        ]);
 
-        const updates = rows.map(formatWeeklyUpdateRow);
+        const mentors = mentorsMap.get(projectId) || [];
+        const updates = rows.map((row) => formatWeeklyUpdateRow(row, mentors));
         return res.status(200).json({
             success: true,
             count: updates.length,
@@ -219,10 +246,25 @@ export const createProjectWeeklyUpdate = async (req, res, next) => {
             });
         }
 
-        const doneThisWeek = String(req.body?.doneThisWeek ?? req.body?.done_this_week ?? "").trim();
-        const plannedNextWeek = String(req.body?.plannedNextWeek ?? req.body?.planned_next_week ?? "").trim();
+        const doneThisWeek = String(
+            req.body?.doneThisWeek ??
+                req.body?.done_this_week ??
+                req.body?.completedWork ??
+                ""
+        ).trim();
+        const plannedNextWeek = String(
+            req.body?.plannedNextWeek ??
+                req.body?.planned_next_week ??
+                req.body?.nextWeek ??
+                req.body?.plannedWork ??
+                ""
+        ).trim();
         const blockers = String(req.body?.blockers ?? "").trim();
-        const rawPct = req.body?.completionPct ?? req.body?.completion_pct;
+        const rawPct =
+            req.body?.completionPct ??
+            req.body?.completion_pct ??
+            req.body?.completionPercentage ??
+            req.body?.progress;
 
         if (!doneThisWeek) {
             return res.status(400).json({
@@ -260,16 +302,21 @@ export const createProjectWeeklyUpdate = async (req, res, next) => {
             [projectId, userId, doneThisWeek, plannedNextWeek || null, blockers || null, completionPct, weekStart]
         );
 
-        const { rows: fullRows } = await pool.query(
-            `SELECT w.*, p.title AS project_title, p.owner_id AS project_owner_id,
-                    u.name AS author_name, u.email AS author_email, u.role AS author_role
-             FROM weekly_updates w
-             JOIN projects p ON p.id = w.project_id
-             LEFT JOIN users u ON u.id = w.author_id
-             WHERE w.id = $1;`,
-            [insertRes.rows[0].id]
-        );
-        const update = formatWeeklyUpdateRow(fullRows[0]);
+        const [{ rows: fullRows }, mentorsMap] = await Promise.all([
+            pool.query(
+                `SELECT w.*, p.title AS project_title, p.status AS project_status, p.owner_id AS project_owner_id,
+                        o.name AS owner_name, o.email AS owner_email, o.role AS owner_role,
+                        u.name AS author_name, u.email AS author_email, u.role AS author_role
+                 FROM weekly_updates w
+                 JOIN projects p ON p.id = w.project_id
+                 LEFT JOIN users o ON o.id = p.owner_id AND LOWER(COALESCE(o.role, 'student')) = 'student'
+                 LEFT JOIN users u ON u.id = w.author_id
+                 WHERE w.id = $1;`,
+                [insertRes.rows[0].id]
+            ),
+            getProjectMentorsMap([projectId]),
+        ]);
+        const update = formatWeeklyUpdateRow(fullRows[0], mentorsMap.get(projectId) || []);
 
         const { project, recipientIds } = await collectProjectAudience(projectId, {
             includeAdmins: true,
@@ -301,6 +348,7 @@ export const createProjectWeeklyUpdate = async (req, res, next) => {
             title: "New Weekly Update",
             message: `${req.user.name} posted a weekly update on "${project?.title || "project"}".`,
             type: "weekly_update",
+            link: "/weekly-updates",
             projectId,
             eventName: "collabx_weekly_updates_updated",
             eventPayload: { projectId, updateId: update.id, action: "created" },
@@ -350,18 +398,37 @@ export const updateProjectWeeklyUpdate = async (req, res, next) => {
         // requireProjectMember already ensures caller is project owner, squad member, assigned mentor, or admin.
         // Both team members and mentors have write access to update weekly updates.
         const doneThisWeek = String(
-            req.body?.doneThisWeek ?? req.body?.done_this_week ?? existingRes.rows[0].done_this_week ?? ""
+            req.body?.doneThisWeek ??
+                req.body?.done_this_week ??
+                req.body?.completedWork ??
+                existingRes.rows[0].done_this_week ??
+                ""
         ).trim();
         const plannedNextWeek = String(
-            req.body?.plannedNextWeek ?? req.body?.planned_next_week ?? existingRes.rows[0].planned_next_week ?? ""
+            req.body?.plannedNextWeek ??
+                req.body?.planned_next_week ??
+                req.body?.nextWeek ??
+                req.body?.plannedWork ??
+                existingRes.rows[0].planned_next_week ??
+                ""
         ).trim();
         const blockers = String(
             req.body?.blockers ?? existingRes.rows[0].blockers ?? ""
         ).trim();
-        const rawPct = req.body?.completionPct ?? req.body?.completion_pct;
+        const rawPct =
+            req.body?.completionPct ??
+            req.body?.completion_pct ??
+            req.body?.completionPercentage ??
+            req.body?.progress;
 
         if (!doneThisWeek) {
             return res.status(400).json({ success: false, message: "Done this week summary cannot be empty." });
+        }
+        if (doneThisWeek.length > 3000 || plannedNextWeek.length > 3000 || blockers.length > 2000) {
+            return res.status(400).json({
+                success: false,
+                message: "Weekly update fields exceed maximum allowed length.",
+            });
         }
 
         let completionPct = existingRes.rows[0].completion_pct;
@@ -391,16 +458,21 @@ export const updateProjectWeeklyUpdate = async (req, res, next) => {
             [doneThisWeek, plannedNextWeek || null, blockers || null, completionPct, updateId, projectId]
         );
 
-        const { rows: fullRows } = await pool.query(
-            `SELECT w.*, p.title AS project_title, p.owner_id AS project_owner_id,
-                    u.name AS author_name, u.email AS author_email, u.role AS author_role
-             FROM weekly_updates w
-             JOIN projects p ON p.id = w.project_id
-             LEFT JOIN users u ON u.id = w.author_id
-             WHERE w.id = $1;`,
-            [updateId]
-        );
-        const update = formatWeeklyUpdateRow(fullRows[0]);
+        const [{ rows: fullRows }, mentorsMap] = await Promise.all([
+            pool.query(
+                `SELECT w.*, p.title AS project_title, p.status AS project_status, p.owner_id AS project_owner_id,
+                        o.name AS owner_name, o.email AS owner_email, o.role AS owner_role,
+                        u.name AS author_name, u.email AS author_email, u.role AS author_role
+                 FROM weekly_updates w
+                 JOIN projects p ON p.id = w.project_id
+                 LEFT JOIN users o ON o.id = p.owner_id AND LOWER(COALESCE(o.role, 'student')) = 'student'
+                 LEFT JOIN users u ON u.id = w.author_id
+                 WHERE w.id = $1;`,
+                [updateId]
+            ),
+            getProjectMentorsMap([projectId]),
+        ]);
+        const update = formatWeeklyUpdateRow(fullRows[0], mentorsMap.get(projectId) || []);
 
         await logActivity({
             projectId,
@@ -411,6 +483,10 @@ export const updateProjectWeeklyUpdate = async (req, res, next) => {
             entityId: updateId,
         });
 
+        const { recipientIds } = await collectProjectAudience(projectId, {
+            includeAdmins: false,
+            excludeUserId: userId,
+        });
         const io = req.app?.get("io");
         if (io) {
             io.to(`project_${projectId}_official`).emit("collabx_weekly_updates_updated", {
@@ -419,6 +495,17 @@ export const updateProjectWeeklyUpdate = async (req, res, next) => {
                 action: "updated",
             });
         }
+        await notifyUsersBatch({
+            io,
+            userIds: recipientIds,
+            title: "Weekly Update Edited",
+            message: `${req.user.name} updated the weekly progress report on "${existingRes.rows[0].project_title}".`,
+            type: "weekly_update",
+            link: "/weekly-updates",
+            projectId,
+            eventName: "collabx_weekly_updates_updated",
+            eventPayload: { projectId, updateId, action: "updated" },
+        });
         invalidateAllCaches();
 
         return res.status(200).json({
@@ -457,14 +544,15 @@ export const deleteProjectWeeklyUpdate = async (req, res, next) => {
             return res.status(404).json({ success: false, message: "Weekly update not found." });
         }
 
-        if (!(await verifyCanManageProjectWorkspace(req.user, projectId))) {
-            return res.status(403).json({
-                success: false,
-                message: "Forbidden. Only the Team Leader, assigned Faculty Mentor, or Admin can delete this entry.",
-            });
-        }
-
         await pool.query("DELETE FROM weekly_updates WHERE id = $1 AND project_id = $2;", [updateId, projectId]);
+        await logActivity({
+            projectId,
+            userId,
+            action: "WEEKLY_UPDATE_DELETED",
+            description: `${req.user.name} deleted a weekly update (#${updateId})`,
+            entityType: "Project",
+            entityId: updateId,
+        });
         invalidateAllCaches();
 
         const io = req.app?.get("io");
@@ -491,6 +579,8 @@ export const getCrossProjectWeeklyUpdates = async (req, res, next) => {
         const userId = req.user.id;
         const role = getEffectiveRole(req.user);
         const filterProjectId = parsePositiveInt(req.query?.projectId);
+        const rawSearch = String(req.query?.search || "").trim().slice(0, 120);
+        const searchLike = rawSearch ? `%${escapeLikePattern(rawSearch)}%` : null;
         const allWeeks = String(req.query?.allWeeks || "").toLowerCase() === "true";
         const weekStart = computeWeekStartDate(req.query?.weekStart);
         const weekStartDate = new Date(`${weekStart}T00:00:00.000Z`);
@@ -506,7 +596,7 @@ export const getCrossProjectWeeklyUpdates = async (req, res, next) => {
             let sql = `(${alias}.status != 'Archived' OR ${alias}.status IS NULL)`;
             if (role === "mentor") {
                 p.push(userId);
-                sql += ` AND (${alias}.mentor_id = $${startIdx + p.length - 1} OR EXISTS (SELECT 1 FROM project_mentors pm WHERE pm.project_id = ${alias}.id AND pm.user_id = $${startIdx + p.length - 1}))`;
+                sql += ` AND EXISTS (SELECT 1 FROM project_mentors pm WHERE pm.project_id = ${alias}.id AND pm.user_id = $${startIdx + p.length - 1})`;
             } else if (role === "student") {
                 p.push(userId);
                 sql += ` AND (${alias}.owner_id = $${startIdx + p.length - 1} OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ${alias}.id AND pm.user_id = $${startIdx + p.length - 1}))`;
@@ -525,7 +615,7 @@ export const getCrossProjectWeeklyUpdates = async (req, res, next) => {
             let sql = `(p.status != 'Archived' OR p.status IS NULL)`;
             if (role === "mentor") {
                 p.push(userId);
-                sql += ` AND (p.mentor_id = $1 OR EXISTS (SELECT 1 FROM project_mentors pm WHERE pm.project_id = p.id AND pm.user_id = $1))`;
+                sql += ` AND EXISTS (SELECT 1 FROM project_mentors pm WHERE pm.project_id = p.id AND pm.user_id = $1)`;
             } else if (role === "student") {
                 p.push(userId);
                 sql += ` AND (p.owner_id = $1 OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1))`;
@@ -533,21 +623,48 @@ export const getCrossProjectWeeklyUpdates = async (req, res, next) => {
             return { sql, params: p };
         })();
 
-        const weekFilterUpdateClause = allWeeks
-            ? ""
-            : ` AND (
-                w.week_start = $${scopeParams.length + 1}::date
-                OR (w.week_start IS NULL AND w.created_at >= $${scopeParams.length + 1}::date AND w.created_at < $${scopeParams.length + 2}::date)
-              )`;
-        const updateQueryParams = allWeeks
-            ? scopeParams
-            : [...scopeParams, weekStart, weekEndExclusive];
+        const weekStartIso = `${weekStart}T00:00:00+05:30`;
+        const weekEndExclusiveIso = `${weekEndExclusive}T00:00:00+05:30`;
 
-        const activityQueryParams = [...scopeParams, weekStart, weekEndExclusive];
+        const updateQueryParams = [...scopeParams];
+        let weekFilterUpdateClause = "";
+        if (!allWeeks) {
+            const idx1 = updateQueryParams.push(weekStart);
+            const idx2 = updateQueryParams.push(weekStartIso);
+            const idx3 = updateQueryParams.push(weekEndExclusiveIso);
+            weekFilterUpdateClause = ` AND (
+                w.week_start = $${idx1}::date
+                OR (w.week_start IS NULL AND w.created_at >= $${idx2}::timestamptz AND w.created_at < $${idx3}::timestamptz)
+              )`;
+        }
+
+        let searchUpdateClause = "";
+        if (searchLike) {
+            const searchIdx = updateQueryParams.push(searchLike);
+            searchUpdateClause = ` AND (
+                p.title ILIKE $${searchIdx} ESCAPE '\\'
+                OR COALESCE(o.name, '') ILIKE $${searchIdx} ESCAPE '\\'
+                OR COALESCE(u.name, '') ILIKE $${searchIdx} ESCAPE '\\'
+                OR COALESCE(w.done_this_week, '') ILIKE $${searchIdx} ESCAPE '\\'
+                OR COALESCE(w.planned_next_week, '') ILIKE $${searchIdx} ESCAPE '\\'
+                OR COALESCE(w.blockers, '') ILIKE $${searchIdx} ESCAPE '\\'
+                OR EXISTS (
+                    SELECT 1 FROM project_mentors pmx
+                    JOIN users mu ON mu.id = pmx.user_id
+                    WHERE pmx.project_id = p.id
+                      AND COALESCE(mu.name, '') ILIKE $${searchIdx} ESCAPE '\\'
+                )
+            )`;
+        }
+
+        const activityQueryParams = [...scopeParams, weekStartIso, weekEndExclusiveIso];
 
         const [projectsRes, updatesRes, weekActivitiesRes, weekTasksRes] = await Promise.all([
             pool.query(
                 `SELECT p.id, p.title, p.status, p.owner_id,
+                        o.name AS owner_name, o.email AS owner_email,
+                        COALESCE(ts.total_tasks, 0) AS project_total_tasks,
+                        COALESCE(ts.completed_tasks, 0) AS project_completed_tasks,
                         EXISTS (
                             SELECT 1 FROM project_members pm_lead
                             WHERE pm_lead.project_id = p.id
@@ -555,18 +672,38 @@ export const getCrossProjectWeeklyUpdates = async (req, res, next) => {
                               AND LOWER(TRIM(COALESCE(pm_lead.role, ''))) IN ('leader', 'lead', 'team leader', 'team_leader')
                         ) AS is_leader_member
                  FROM projects p
+                 LEFT JOIN users o ON o.id = p.owner_id AND LOWER(COALESCE(o.role, 'student')) = 'student'
+                 LEFT JOIN (
+                     SELECT project_id,
+                            COUNT(*)::int AS total_tasks,
+                            COUNT(*) FILTER (WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('completed', 'done'))::int AS completed_tasks
+                     FROM tasks
+                     GROUP BY project_id
+                 ) ts ON ts.project_id = p.id
                  WHERE ${projOnlySql}
                  ORDER BY p.title ASC;`,
                 [...projOnlyParams, userId]
             ),
             pool.query(
-                `SELECT w.*, p.title AS project_title, p.owner_id AS project_owner_id,
+                `SELECT w.*, p.title AS project_title, p.status AS project_status, p.owner_id AS project_owner_id,
+                        o.name AS owner_name, o.email AS owner_email, o.role AS owner_role,
+                        COALESCE(ts.total_tasks, 0) AS project_total_tasks,
+                        COALESCE(ts.completed_tasks, 0) AS project_completed_tasks,
                         u.name AS author_name, u.email AS author_email, u.role AS author_role
                  FROM weekly_updates w
                  JOIN projects p ON p.id = w.project_id
+                 LEFT JOIN users o ON o.id = p.owner_id AND LOWER(COALESCE(o.role, 'student')) = 'student'
+                 LEFT JOIN (
+                     SELECT project_id,
+                            COUNT(*)::int AS total_tasks,
+                            COUNT(*) FILTER (WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('completed', 'done'))::int AS completed_tasks
+                     FROM tasks
+                     GROUP BY project_id
+                 ) ts ON ts.project_id = p.id
                  LEFT JOIN users u ON u.id = w.author_id
                  WHERE ${scopeSql}
                    ${weekFilterUpdateClause}
+                   ${searchUpdateClause}
                  ORDER BY w.created_at DESC, w.id DESC
                  LIMIT 300;`,
                 updateQueryParams
@@ -580,8 +717,8 @@ export const getCrossProjectWeeklyUpdates = async (req, res, next) => {
                  LEFT JOIN users u ON u.id = a.user_id
                  WHERE ${scopeSql}
                    AND COALESCE(a.entity_type, '') != 'Auth'
-                   AND a.created_at >= $${scopeParams.length + 1}::date
-                   AND a.created_at < $${scopeParams.length + 2}::date
+                   AND a.created_at >= $${scopeParams.length + 1}::timestamptz
+                   AND a.created_at < $${scopeParams.length + 2}::timestamptz
                  ORDER BY a.created_at DESC, a.id DESC
                  LIMIT 300;`,
                 activityQueryParams
@@ -595,8 +732,8 @@ export const getCrossProjectWeeklyUpdates = async (req, res, next) => {
                  LEFT JOIN users u ON u.id = t.assigned_to
                  WHERE ${scopeSql}
                    AND (
-                       (t.updated_at >= $${scopeParams.length + 1}::date AND t.updated_at < $${scopeParams.length + 2}::date)
-                       OR (t.created_at >= $${scopeParams.length + 1}::date AND t.created_at < $${scopeParams.length + 2}::date)
+                       (t.updated_at >= $${scopeParams.length + 1}::timestamptz AND t.updated_at < $${scopeParams.length + 2}::timestamptz)
+                       OR (t.created_at >= $${scopeParams.length + 1}::timestamptz AND t.created_at < $${scopeParams.length + 2}::timestamptz)
                    )
                  ORDER BY COALESCE(t.updated_at, t.created_at) DESC
                  LIMIT 200;`,
@@ -604,7 +741,17 @@ export const getCrossProjectWeeklyUpdates = async (req, res, next) => {
             ),
         ]);
 
-        const updates = updatesRes.rows.map(formatWeeklyUpdateRow);
+        const allProjectIds = [
+            ...new Set([
+                ...projectsRes.rows.map((p) => p.id),
+                ...updatesRes.rows.map((u) => u.project_id),
+            ]),
+        ];
+        const mentorsMap = await getProjectMentorsMap(allProjectIds);
+
+        const updates = updatesRes.rows.map((row) =>
+            formatWeeklyUpdateRow(row, mentorsMap.get(row.project_id) || [])
+        );
         const weekActivities = weekActivitiesRes.rows.map((a) => ({
             id: a.id,
             projectId: a.project_id,
@@ -614,7 +761,7 @@ export const getCrossProjectWeeklyUpdates = async (req, res, next) => {
             entityType: a.entity_type || "Project",
             userName: a.user_name || "System",
             userRole: a.user_role || "student",
-            createdAt: a.created_at,
+            createdAt: toUtcIsoTimestamp(a.created_at) || a.created_at,
         }));
         const weekTasks = weekTasksRes.rows.map((t) => ({
             id: t.id,
@@ -643,18 +790,36 @@ export const getCrossProjectWeeklyUpdates = async (req, res, next) => {
             weekEnd,
             count: updates.length,
             updates,
-            projects: projectsRes.rows.map((p) => ({
-                id: p.id,
-                title: p.title,
-                status: p.status,
-                ownerId: p.owner_id || null,
-                canWrite:
-                    role === "director"
-                        ? false
-                        : role === "admin" || role === "mentor"
-                          ? true
-                          : Number(p.owner_id) === Number(userId) || Boolean(p.is_leader_member),
-            })),
+            projects: projectsRes.rows.map((p) => {
+                const mentors = mentorsMap.get(p.id) || [];
+                return {
+                    id: p.id,
+                    title: p.title,
+                    status: p.status,
+                    progress: computeProjectProgressPct(
+                        p.status,
+                        p.project_total_tasks,
+                        p.project_completed_tasks
+                    ),
+                    ownerId: p.owner_id && p.owner_name ? p.owner_id : null,
+                    teamLeader: p.owner_id && p.owner_name
+                        ? {
+                              id: p.owner_id,
+                              _id: p.owner_id,
+                              name: p.owner_name,
+                              email: p.owner_email || "",
+                          }
+                        : null,
+                    mentor: mentors[0] || null,
+                    mentors,
+                    canWrite:
+                        role === "director"
+                            ? false
+                            : role === "admin" || role === "mentor"
+                              ? true
+                              : Number(p.owner_id) === Number(userId) || Boolean(p.is_leader_member),
+                };
+            }),
             weekActivities,
             weekTasks,
             summary,
@@ -674,6 +839,12 @@ const verifyCanOrganizeMeeting = async (user, projectId) =>
 
 export const getProjectMeetings = async (req, res, next) => {
     try {
+        if (isDirector(req.user)) {
+            return res.status(403).json({
+                success: false,
+                message: "Director operates in executive view-only mode and does not access meetings.",
+            });
+        }
         await ensureCollaborationTables();
         const projectId = parsePositiveInt(req.params.projectId || req.params.id);
         if (!projectId) {
@@ -697,7 +868,9 @@ export const getProjectMeetings = async (req, res, next) => {
                         u.name AS assigned_to_name
                  FROM tasks t
                  LEFT JOIN users u ON u.id = t.assigned_to
-                 WHERE t.project_id = $1 AND t.due_date IS NOT NULL
+                 WHERE t.project_id = $1
+                   AND t.due_date IS NOT NULL
+                   AND LOWER(TRIM(COALESCE(t.status, ''))) NOT IN ('completed', 'done')
                  ORDER BY t.due_date ASC;`,
                 [projectId]
             ),
@@ -765,8 +938,8 @@ export const createProjectMeeting = async (req, res, next) => {
             });
         }
 
-        const parsedDate = new Date(scheduledAtRaw);
-        if (!scheduledAtRaw || Number.isNaN(parsedDate.getTime())) {
+        const parsedDate = parseTimestamp(scheduledAtRaw);
+        if (!scheduledAtRaw || !parsedDate || Number.isNaN(parsedDate.getTime())) {
             return res.status(400).json({
                 success: false,
                 message: "Valid meeting date and time is required.",
@@ -816,11 +989,12 @@ export const createProjectMeeting = async (req, res, next) => {
             excludeUserId: userId,
         });
 
+        const formattedWhenIST = formatIST(parsedDate) || parsedDate.toISOString();
         await logActivity({
             projectId,
             userId,
             action: "MEETING_SCHEDULED",
-            description: `${req.user.name} scheduled ${meetingType} "${title}" for "${project?.title || `Project #${projectId}`}" on ${parsedDate.toLocaleString()}`,
+            description: `${req.user.name} scheduled ${meetingType} "${title}" for "${project?.title || `Project #${projectId}`}" on ${formattedWhenIST}`,
             entityType: "Project",
             entityId: meeting.id,
             metadata: { meetingType, scheduledAt: meeting.scheduledAt },
@@ -839,8 +1013,9 @@ export const createProjectMeeting = async (req, res, next) => {
             io,
             userIds: recipientIds,
             title: "New Meeting Scheduled",
-            message: `${req.user.name} scheduled "${title}" for "${project?.title || "project"}" on ${parsedDate.toLocaleString()}.`,
+            message: `${req.user.name} scheduled "${title}" for "${project?.title || "project"}" on ${formattedWhenIST}.`,
             type: "meeting_scheduled",
+            link: "/calendar",
             projectId,
             eventName: "collabx_meetings_updated",
             eventPayload: { projectId, meetingId: meeting.id, action: "created" },
@@ -895,7 +1070,7 @@ export const updateProjectMeeting = async (req, res, next) => {
             .toLowerCase();
         const meetingType = VALID_MEETING_TYPES.has(rawType) ? rawType : "meeting";
         const scheduledAtRaw = req.body?.scheduledAt ?? req.body?.scheduled_at ?? prev.scheduled_at;
-        const parsedDate = new Date(scheduledAtRaw);
+        const parsedDate = parseTimestamp(scheduledAtRaw);
         const durationMinutes =
             parsePositiveInt(req.body?.durationMinutes ?? req.body?.duration_minutes) ||
             Number(prev.duration_minutes) ||
@@ -906,15 +1081,16 @@ export const updateProjectMeeting = async (req, res, next) => {
         if (!title || title.length < 2 || title.length > 200) {
             return res.status(400).json({ success: false, message: "Meeting title must be 2–200 characters." });
         }
-        if (Number.isNaN(parsedDate.getTime())) {
+        if (!parsedDate || Number.isNaN(parsedDate.getTime())) {
             return res.status(400).json({ success: false, message: "Valid meeting date and time is required." });
         }
         if (meetingLink && !isPresentHttpUrl(meetingLink)) {
             return res.status(400).json({ success: false, message: "Meeting link must be a valid http(s) URL." });
         }
 
+        const prevParsed = parseTimestamp(prev.scheduled_at);
         const timeChanged =
-            new Date(prev.scheduled_at).getTime() !== parsedDate.getTime();
+            (prevParsed ? prevParsed.getTime() : NaN) !== parsedDate.getTime();
 
         await pool.query(
             `UPDATE project_meetings
@@ -925,8 +1101,8 @@ export const updateProjectMeeting = async (req, res, next) => {
                  duration_minutes = $5,
                  meeting_link = $6,
                  location = $7,
-                 reminder_24h_sent = CASE WHEN $8 THEN FALSE ELSE reminder_24h_sent END,
-                 reminder_1h_sent = CASE WHEN $8 THEN FALSE ELSE reminder_1h_sent END,
+                 reminder_24h_sent = CASE WHEN $8::boolean THEN FALSE ELSE reminder_24h_sent END,
+                 reminder_1h_sent = CASE WHEN $8::boolean THEN FALSE ELSE reminder_1h_sent END,
                  updated_at = NOW()
              WHERE id = $9 AND project_id = $10;`,
             [
@@ -937,7 +1113,7 @@ export const updateProjectMeeting = async (req, res, next) => {
                 Math.min(480, Math.max(5, durationMinutes)),
                 meetingLink || null,
                 location || null,
-                timeChanged,
+                Boolean(timeChanged),
                 meetingId,
                 projectId,
             ]
@@ -975,12 +1151,14 @@ export const updateProjectMeeting = async (req, res, next) => {
                 action: "updated",
             });
         }
+        const formattedWhenIST = formatIST(parsedDate) || parsedDate.toISOString();
         await notifyUsersBatch({
             io,
             userIds: recipientIds,
             title: "Meeting Updated",
-            message: `${req.user.name} updated "${title}" (${parsedDate.toLocaleString()}) on "${prev.project_title}".`,
+            message: `${req.user.name} updated "${title}" (${formattedWhenIST}) on "${prev.project_title}".`,
             type: "meeting_updated",
+            link: "/calendar",
             projectId,
             eventName: "collabx_meetings_updated",
             eventPayload: { projectId, meetingId, action: "updated" },
@@ -1039,7 +1217,10 @@ export const deleteProjectMeeting = async (req, res, next) => {
             entityId: meetingId,
         });
 
-        invalidateAllCaches();
+        const { recipientIds } = await collectProjectAudience(projectId, {
+            includeAdmins: true,
+            excludeUserId: userId,
+        });
         const io = req.app?.get("io");
         if (io) {
             io.to(`project_${projectId}_official`).emit("collabx_meetings_updated", {
@@ -1048,6 +1229,19 @@ export const deleteProjectMeeting = async (req, res, next) => {
                 action: "deleted",
             });
         }
+        await notifyUsersBatch({
+            io,
+            userIds: recipientIds,
+            title: "Meeting Cancelled",
+            message: `${req.user.name} cancelled "${prev.title}" on "${prev.project_title}".`,
+            type: "meeting_cancelled",
+            link: "/calendar",
+            projectId,
+            eventName: "collabx_meetings_updated",
+            eventPayload: { projectId, meetingId, action: "deleted" },
+        });
+
+        invalidateAllCaches();
 
         return res.status(200).json({
             success: true,
@@ -1060,6 +1254,12 @@ export const deleteProjectMeeting = async (req, res, next) => {
 
 export const getCrossProjectMeetings = async (req, res, next) => {
     try {
+        if (isDirector(req.user)) {
+            return res.status(403).json({
+                success: false,
+                message: "Director operates in executive view-only mode and does not access meetings.",
+            });
+        }
         await ensureCollaborationTables();
         const userId = req.user.id;
         const role = getEffectiveRole(req.user);
@@ -1069,7 +1269,7 @@ export const getCrossProjectMeetings = async (req, res, next) => {
         let scopeWhere = "(p.status != 'Archived' OR p.status IS NULL)";
         if (role === "mentor") {
             params.push(userId);
-            scopeWhere += ` AND (p.mentor_id = $${params.length} OR EXISTS (SELECT 1 FROM project_mentors pm WHERE pm.project_id = p.id AND pm.user_id = $${params.length}))`;
+            scopeWhere += ` AND EXISTS (SELECT 1 FROM project_mentors pm WHERE pm.project_id = p.id AND pm.user_id = $${params.length})`;
         } else if (role === "student") {
             params.push(userId);
             scopeWhere += ` AND (p.owner_id = $${params.length} OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $${params.length}))`;
@@ -1125,6 +1325,7 @@ export const getCrossProjectMeetings = async (req, res, next) => {
                  LEFT JOIN users u ON u.id = t.assigned_to
                  WHERE ${scopeWhere}
                    AND t.due_date IS NOT NULL
+                   AND LOWER(TRIM(COALESCE(t.status, ''))) NOT IN ('completed', 'done')
                  ORDER BY t.due_date ASC
                  LIMIT 500;`,
                 params

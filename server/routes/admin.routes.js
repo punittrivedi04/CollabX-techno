@@ -23,6 +23,7 @@ import {
     deleteAdminUser,
     addAdminTeamMember,
     removeAdminTeamMember,
+    assignAdminTeamLeader,
     deleteAdminProject,
 } from "../controllers/admin.controller.js";
 
@@ -62,6 +63,8 @@ router.post("/projects/:projectId/mentors", addAdminProjectMentor);
 router.delete("/projects/:projectId/mentors/:mentorId", removeAdminProjectMentor);
 router.post("/teams/:projectId/members", addAdminTeamMember);
 router.delete("/teams/:projectId/members/:memberId", removeAdminTeamMember);
+router.patch("/teams/:projectId/leader", assignAdminTeamLeader);
+router.patch("/projects/:projectId/leader", assignAdminTeamLeader);
 
 // Safe role transitions (student <-> mentor)
 router.patch("/users/:id/role", transitionUserRole);

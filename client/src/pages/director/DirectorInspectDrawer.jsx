@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 
 import api from "../../services/api";
-import { formatLocalDateTime } from "../../utils/formatTime";
 import {
   formatDate,
   getErrorMessage,
@@ -73,7 +72,6 @@ export default function DirectorInspectDrawer({
 }) {
   const navigate = useNavigate();
   const [projectData, setProjectData] = useState(null);
-  const [projectMeetings, setProjectMeetings] = useState([]);
   const [projectUpdates, setProjectUpdates] = useState([]);
   const [mentorData, setMentorData] = useState(null);
   const [studentData, setStudentData] = useState(null);
@@ -83,7 +81,6 @@ export default function DirectorInspectDrawer({
   useEffect(() => {
     if (!projectId) {
       setProjectData(null);
-      setProjectMeetings([]);
       setProjectUpdates([]);
       return;
     }
@@ -94,18 +91,12 @@ export default function DirectorInspectDrawer({
     Promise.all([
       api.get(`/director/projects/${projectId}`),
       api
-        .get(`/projects/${projectId}/meetings`)
-        .catch(() => ({ data: { meetings: [] } })),
-      api
         .get(`/projects/${projectId}/weekly-updates`)
         .catch(() => ({ data: { updates: [] } })),
     ])
-      .then(([projRes, mtgRes, updRes]) => {
+      .then(([projRes, updRes]) => {
         if (!cancelled) {
           setProjectData(projRes.data?.project || projRes.data?.data || null);
-          setProjectMeetings(
-            Array.isArray(mtgRes.data?.meetings) ? mtgRes.data.meetings : [],
-          );
           setProjectUpdates(
             Array.isArray(updRes.data?.updates) ? updRes.data.updates : [],
           );
@@ -487,60 +478,51 @@ export default function DirectorInspectDrawer({
               </div>
             </div>
 
-            {/* Meetings & Weekly Updates (Read-Only Executive Summary) */}
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="rounded-xl border border-black/10 bg-neutral-50 p-3.5 dark:border-white/10 dark:bg-[#101014]">
-                <h3 className="mb-2 text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                  Scheduled Meetings ({projectMeetings.length})
-                </h3>
-                {projectMeetings.length === 0 ? (
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                    No meetings scheduled.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {projectMeetings.slice(0, 4).map((mtg) => (
-                      <div key={mtg.id} className="text-xs">
-                        <p className="font-bold text-neutral-950 dark:text-white">
-                          {mtg.title}
-                        </p>
-                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                          {formatLocalDateTime(mtg.scheduledAt)} ·{" "}
-                          {mtg.createdBy?.name || "Mentor"}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="rounded-xl border border-black/10 bg-neutral-50 p-3.5 dark:border-white/10 dark:bg-[#101014]">
-                <h3 className="mb-2 text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                  Weekly Updates ({projectUpdates.length})
-                </h3>
-                {projectUpdates.length === 0 ? (
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                    No weekly updates yet.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {projectUpdates.slice(0, 3).map((upd) => (
-                      <div key={upd.id} className="text-xs">
+            {/* Weekly Progress Updates (Read-Only Executive Summary; Meetings excluded for Director) */}
+            <div className="rounded-xl border border-black/10 bg-neutral-50 p-3.5 dark:border-white/10 dark:bg-[#101014]">
+              <h3 className="mb-2.5 text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                Weekly Progress Updates ({projectUpdates.length})
+              </h3>
+              {projectUpdates.length === 0 ? (
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                  No weekly updates posted for this project yet.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {projectUpdates.slice(0, 5).map((upd) => (
+                    <div
+                      key={upd.id}
+                      className="rounded-lg border border-black/8 bg-white p-2.5 text-xs dark:border-white/10 dark:bg-[#08080A]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="font-bold text-neutral-950 dark:text-white">
                           {upd.author?.name || "Member"}
-                          {upd.completionPct !== null &&
-                            upd.completionPct !== undefined
-                            ? ` (${upd.completionPct}%)`
-                            : ""}
+                          {upd.weekStart ? ` · Week of ${formatDate(upd.weekStart)}` : ""}
                         </p>
-                        <p className="line-clamp-2 text-[11px] text-neutral-600 dark:text-neutral-300">
-                          {upd.doneThisWeek}
-                        </p>
+                        {upd.completionPct !== null &&
+                          upd.completionPct !== undefined && (
+                            <span className="rounded-md border border-[#2E8B63]/30 bg-[#E3F3EB] px-2 py-0.5 text-[10px] font-extrabold text-[#1E6B4B] dark:border-[#22C55E]/40 dark:bg-[#13291E] dark:text-[#6EE7B7]">
+                              {upd.completionPct}% complete
+                            </span>
+                          )}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                      <p className="mt-1 whitespace-pre-wrap text-[11px] text-neutral-700 dark:text-neutral-300">
+                        {upd.doneThisWeek}
+                      </p>
+                      {upd.plannedNextWeek && (
+                        <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
+                          <span className="font-semibold">Next:</span> {upd.plannedNextWeek}
+                        </p>
+                      )}
+                      {upd.blockers && (
+                        <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                          Blockers: {upd.blockers}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         ) : null}

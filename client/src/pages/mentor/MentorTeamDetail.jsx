@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   Activity,
   AlertCircle,
@@ -14,10 +14,12 @@ import {
   Clock,
   Copy,
   Crown,
+  Edit2,
   ExternalLink,
   FolderKanban,
   Globe,
   Lock,
+  LogOut,
   Mail,
   MessageSquare,
   Plus,
@@ -48,6 +50,7 @@ import {
 } from "../../utils/portalHelpers";
 import EmbeddedProjectChat from "../../components/portal/EmbeddedProjectChat";
 import {
+  ConfirmDialog,
   EmptyState,
   ErrorAlert,
   LoadingState,
@@ -72,6 +75,7 @@ function NeutralBadge({ children, className = "" }) {
 
 export default function MentorTeamDetail() {
   const { projectId } = useParams();
+  const navigate = useNavigate();
   const { user: currentUser } = useAuth();
   const currentUserId = currentUser?.id || currentUser?._id;
   // Chat stays collapsed by default; all team details remain visible in a single scroll
@@ -115,13 +119,22 @@ export default function MentorTeamDetail() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [removalDecisionBusyId, setRemovalDecisionBusyId] = useState(null);
+  const [confirmRemoveMember, setConfirmRemoveMember] = useState(null);
+  const [removingMember, setRemovingMember] = useState(false);
+  const [confirmLeaveProject, setConfirmLeaveProject] = useState(false);
+  const [leavingProject, setLeavingProject] = useState(false);
 
-  // Assign Task modal
+  // Assign / Edit / Delete Task modal state
   const [showTaskModal, setShowTaskModal] = useState(false);
+  const [editingTask, setEditingTask] = useState(null);
+  const [taskModalError, setTaskModalError] = useState("");
+  const [confirmDeleteTask, setConfirmDeleteTask] = useState(null);
+  const [deletingTask, setDeletingTask] = useState(false);
   const [taskForm, setTaskForm] = useState({
     title: "",
     description: "",
     assignedTo: "",
+    status: "Todo",
     priority: "Medium",
     dueDate: "",
   });
@@ -367,35 +380,99 @@ export default function MentorTeamDetail() {
     load();
   }, [load]);
 
-  const handleAssignTask = async (e) => {
+  const openAssignTaskModal = () => {
+    setEditingTask(null);
+    setTaskModalError("");
+    setTaskForm({
+      title: "",
+      description: "",
+      assignedTo: "",
+      status: "Todo",
+      priority: "Medium",
+      dueDate: "",
+    });
+    setShowTaskModal(true);
+  };
+
+  const openEditTaskModal = (task) => {
+    setEditingTask(task);
+    setTaskModalError("");
+    setTaskForm({
+      title: task.title || "",
+      description: task.description || "",
+      assignedTo: task.assignedTo?.id ? String(task.assignedTo.id) : "",
+      status: task.status || "Todo",
+      priority: task.priority || "Medium",
+      dueDate: task.dueDate ? String(task.dueDate).slice(0, 10) : "",
+    });
+    setShowTaskModal(true);
+  };
+
+  const handleSaveTask = async (e) => {
     e.preventDefault();
     if (saving) return;
     setSaving(true);
+    setTaskModalError("");
     setError("");
     setSuccess("");
     try {
-      await api.post("/mentor/tasks", {
-        projectId: Number(projectId),
+      const payload = {
         title: taskForm.title.trim(),
         description: taskForm.description.trim(),
         assignedTo: taskForm.assignedTo ? Number(taskForm.assignedTo) : null,
         priority: taskForm.priority,
         dueDate: taskForm.dueDate || null,
-      });
-      setSuccess("Task assigned to team successfully.");
+      };
+      if (editingTask) {
+        await api.patch(`/tasks/${editingTask.id}`, {
+          ...payload,
+          status: taskForm.status || "Todo",
+        });
+        setSuccess("Task updated successfully.");
+      } else {
+        await api.post("/mentor/tasks", {
+          projectId: Number(projectId),
+          ...payload,
+        });
+        setSuccess("Task assigned to team successfully.");
+      }
       setShowTaskModal(false);
+      setEditingTask(null);
       setTaskForm({
         title: "",
         description: "",
         assignedTo: "",
+        status: "Todo",
         priority: "Medium",
         dueDate: "",
       });
       await load();
+      window.dispatchEvent(new CustomEvent("collabx_tasks_updated"));
     } catch (err) {
-      setError(getErrorMessage(err, "Unable to assign task."));
+      setTaskModalError(
+        getErrorMessage(err, editingTask ? "Unable to update task." : "Unable to assign task."),
+      );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const executeDeleteTask = async () => {
+    if (!confirmDeleteTask || deletingTask) return;
+    setDeletingTask(true);
+    setError("");
+    setSuccess("");
+    try {
+      await api.delete(`/tasks/${confirmDeleteTask.id}`);
+      setSuccess(`Task "${confirmDeleteTask.title}" deleted successfully.`);
+      setConfirmDeleteTask(null);
+      await load();
+      window.dispatchEvent(new CustomEvent("collabx_tasks_updated"));
+    } catch (err) {
+      setConfirmDeleteTask(null);
+      setError(getErrorMessage(err, "Unable to delete task."));
+    } finally {
+      setDeletingTask(false);
     }
   };
 
@@ -453,6 +530,47 @@ export default function MentorTeamDetail() {
       );
     } finally {
       setRemovalDecisionBusyId(null);
+    }
+  };
+
+  const handleConfirmRemoveMember = async () => {
+    if (!confirmRemoveMember || removingMember) return;
+    setRemovingMember(true);
+    setError("");
+    setSuccess("");
+    try {
+      const res = await api.delete(
+        `/mentor/teams/${projectId}/members/${confirmRemoveMember.id}`,
+      );
+      setSuccess(
+        res.data?.message || `${confirmRemoveMember.name} removed from team.`,
+      );
+      setConfirmRemoveMember(null);
+      await load();
+      window.dispatchEvent(new CustomEvent("collabx_team_updated"));
+      window.dispatchEvent(new CustomEvent("collabx_tasks_updated"));
+    } catch (err) {
+      setError(getErrorMessage(err, "Unable to remove team member."));
+    } finally {
+      setRemovingMember(false);
+    }
+  };
+
+  const handleConfirmLeaveProject = async () => {
+    if (leavingProject) return;
+    setLeavingProject(true);
+    setError("");
+    setSuccess("");
+    try {
+      await api.post(`/mentor/teams/${projectId}/leave`);
+      setConfirmLeaveProject(false);
+      window.dispatchEvent(new CustomEvent("collabx_projects_updated"));
+      window.dispatchEvent(new CustomEvent("collabx_team_updated"));
+      navigate("/mentor/teams", { replace: true });
+    } catch (err) {
+      setError(getErrorMessage(err, "Unable to leave project."));
+    } finally {
+      setLeavingProject(false);
     }
   };
 
@@ -820,14 +938,29 @@ export default function MentorTeamDetail() {
                       </p>
                     </div>
                   </Link>
-                  {m.isLeader ? (
-                    <NeutralBadge className="border-black/20 bg-white dark:border-white/20 dark:bg-[#08080A]">
-                      <Crown size={11} strokeWidth={1.9} />
-                      <span>Team Leader</span>
-                    </NeutralBadge>
-                  ) : (
-                    <NeutralBadge>Member</NeutralBadge>
-                  )}
+                  <div className="flex shrink-0 items-center gap-2">
+                    {m.isLeader ? (
+                      <NeutralBadge className="border-black/20 bg-white dark:border-white/20 dark:bg-[#08080A]">
+                        <Crown size={11} strokeWidth={1.9} />
+                        <span>Team Leader</span>
+                      </NeutralBadge>
+                    ) : (
+                      <NeutralBadge>Member</NeutralBadge>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRemoveMember(m)}
+                      title={
+                        m.isLeader
+                          ? `Remove Team Leader ${m.name}`
+                          : `Remove ${m.name} from team`
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-bold text-red-700 transition hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300 dark:hover:bg-red-950/50"
+                    >
+                      <Trash2 size={12} strokeWidth={1.9} />
+                      <span>Remove</span>
+                    </button>
+                  </div>
                 </div>
               ))
             )}
@@ -973,10 +1106,22 @@ export default function MentorTeamDetail() {
                         </p>
                       </div>
                     </div>
-                    <NeutralBadge>
-                      <Award size={11} strokeWidth={1.9} />
-                      <span>Mentor</span>
-                    </NeutralBadge>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <NeutralBadge>
+                        <Award size={11} strokeWidth={1.9} />
+                        <span>Mentor</span>
+                      </NeutralBadge>
+                      {isSelf && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmLeaveProject(true)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-bold text-red-700 transition hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300 dark:hover:bg-red-950/50"
+                        >
+                          <LogOut size={12} strokeWidth={1.9} />
+                          <span>Leave Project</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -1038,7 +1183,7 @@ export default function MentorTeamDetail() {
         action={
           <button
             type="button"
-            onClick={() => setShowTaskModal(true)}
+            onClick={openAssignTaskModal}
             className={`${portalPrimaryBtnClass} cursor-pointer rounded-xl dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200`}
           >
             <Plus size={14} strokeWidth={2} />
@@ -1076,6 +1221,27 @@ export default function MentorTeamDetail() {
                     Assigned to: {t.assignedTo?.name || "Unassigned"} · Due{" "}
                     {formatDate(t.dueDate)}
                   </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => openEditTaskModal(t)}
+                    title={`Edit ${t.title}`}
+                    className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-2.5 py-1.5 text-[11px] dark:!border-white/15 dark:!bg-[#101014] dark:!text-white dark:hover:!bg-[#18181E]`}
+                  >
+                    <Edit2 size={12} strokeWidth={1.85} />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteTask(t)}
+                    title={`Delete ${t.title}`}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-600 transition hover:bg-rose-100 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-400 dark:hover:bg-rose-950/50"
+                  >
+                    <Trash2 size={12} strokeWidth={1.85} />
+                    <span>Delete</span>
+                  </button>
                 </div>
               </div>
             ))}
@@ -1312,11 +1478,25 @@ export default function MentorTeamDetail() {
       {/* Assign Task Modal */}
       <Modal
         open={showTaskModal}
-        onClose={() => !saving && setShowTaskModal(false)}
-        title="Assign Task to Team"
-        description={`Create and assign a new deliverable inside "${team.title}".`}
+        onClose={() => {
+          if (!saving) {
+            setShowTaskModal(false);
+            setEditingTask(null);
+            setTaskModalError("");
+          }
+        }}
+        title={editingTask ? "Edit Team Task" : "Assign Task to Team"}
+        description={
+          editingTask
+            ? `Update task details inside "${team.title}".`
+            : `Create and assign a new deliverable inside "${team.title}".`
+        }
       >
-        <form onSubmit={handleAssignTask} className="space-y-4">
+        <form onSubmit={handleSaveTask} className="space-y-4">
+          <ErrorAlert
+            message={taskModalError}
+            onDismiss={() => setTaskModalError("")}
+          />
           <div>
             <label className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
               Task Title *
@@ -1384,24 +1564,49 @@ export default function MentorTeamDetail() {
               </select>
             </div>
           </div>
-          <div>
-            <label className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
-              Due Date
-            </label>
-            <input
-              type="date"
-              min={getTodayInputDate()}
-              value={taskForm.dueDate}
-              onChange={(e) =>
-                setTaskForm({ ...taskForm, dueDate: e.target.value })
-              }
-              className={`${portalInputClass} rounded-xl dark:!border-white/12 dark:!bg-[#101014] dark:!text-white`}
-            />
+          <div className={`grid gap-3 ${editingTask ? "sm:grid-cols-2" : ""}`}>
+            {editingTask && (
+              <div>
+                <label className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
+                  Status
+                </label>
+                <select
+                  value={taskForm.status}
+                  onChange={(e) =>
+                    setTaskForm({ ...taskForm, status: e.target.value })
+                  }
+                  className={`${portalInputClass} rounded-xl dark:!border-white/12 dark:!bg-[#101014] dark:!text-white`}
+                >
+                  <option value="Todo">Todo</option>
+                  <option value="In Progress">In Progress</option>
+                  <option value="In Review">In Review</option>
+                  <option value="Completed">Completed</option>
+                </select>
+              </div>
+            )}
+            <div>
+              <label className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
+                Due Date
+              </label>
+              <input
+                type="date"
+                {...(!editingTask ? { min: getTodayInputDate() } : {})}
+                value={taskForm.dueDate}
+                onChange={(e) =>
+                  setTaskForm({ ...taskForm, dueDate: e.target.value })
+                }
+                className={`${portalInputClass} rounded-xl dark:!border-white/12 dark:!bg-[#101014] dark:!text-white`}
+              />
+            </div>
           </div>
           <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
             <button
               type="button"
-              onClick={() => setShowTaskModal(false)}
+              onClick={() => {
+                setShowTaskModal(false);
+                setEditingTask(null);
+                setTaskModalError("");
+              }}
               className={`${portalSecondaryBtnClass} w-full justify-center rounded-xl dark:!border-white/15 dark:!bg-[#101014] dark:!text-white sm:w-auto`}
             >
               <span>Cancel</span>
@@ -1411,11 +1616,30 @@ export default function MentorTeamDetail() {
               disabled={saving}
               className={`${portalPrimaryBtnClass} w-full justify-center rounded-xl dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200 sm:w-auto`}
             >
-              <span>{saving ? "Assigning..." : "Assign Task"}</span>
+              <span>
+                {saving
+                  ? editingTask
+                    ? "Saving..."
+                    : "Assigning..."
+                  : editingTask
+                    ? "Save Changes"
+                    : "Assign Task"}
+              </span>
             </button>
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteTask)}
+        title="Delete Task"
+        message={`Are you sure you want to delete "${confirmDeleteTask?.title}" from "${team.title}"? This action cannot be undone.`}
+        confirmLabel="Delete Task"
+        tone="danger"
+        busy={deletingTask}
+        onConfirm={executeDeleteTask}
+        onClose={() => !deletingTask && setConfirmDeleteTask(null)}
+      />
 
       <MentorChangeLeaderModal
         open={showChangeLeader}
@@ -1744,6 +1968,38 @@ export default function MentorTeamDetail() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmRemoveMember)}
+        onClose={() => !removingMember && setConfirmRemoveMember(null)}
+        onConfirm={handleConfirmRemoveMember}
+        busy={removingMember}
+        tone="danger"
+        title={
+          confirmRemoveMember?.isLeader
+            ? "Remove Team Leader"
+            : "Remove Team Member"
+        }
+        confirmLabel={
+          confirmRemoveMember?.isLeader ? "Remove Team Leader" : "Remove Student"
+        }
+        message={
+          confirmRemoveMember?.isLeader
+            ? `Remove Team Leader ${confirmRemoveMember.name} from "${team.title}"? Open tasks assigned to them will become unassigned, you can assign or invite a new Team Leader afterward, and all historical activity logs remain intact.`
+            : `Remove ${confirmRemoveMember?.name || "this student"} from "${team.title}"? Open tasks assigned to them will become unassigned, while historical activity logs and weekly updates remain preserved.`
+        }
+      />
+
+      <ConfirmDialog
+        open={confirmLeaveProject}
+        onClose={() => !leavingProject && setConfirmLeaveProject(false)}
+        onConfirm={handleConfirmLeaveProject}
+        busy={leavingProject}
+        tone="danger"
+        title="Leave Project as Mentor"
+        confirmLabel="Leave Project"
+        message={`Are you sure you want to leave "${team.title}"? You will stop mentoring this team, and any open tasks assigned to you will become unassigned, while your historical activity logs and weekly updates stay preserved.`}
+      />
     </div>
   );
 }

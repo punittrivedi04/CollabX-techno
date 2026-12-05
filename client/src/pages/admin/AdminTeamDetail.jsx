@@ -113,14 +113,20 @@ export default function AdminTeamDetail() {
   const [showDeleteProject, setShowDeleteProject] = useState(false);
   const [deletingProject, setDeletingProject] = useState(false);
 
-  // Direct Team Membership state
+  // Direct Team Membership & Leader state
   const [showAddMember, setShowAddMember] = useState(false);
   const [availableStudents, setAvailableStudents] = useState([]);
   const [loadingStudents, setLoadingStudents] = useState(false);
   const [selectedStudentId, setSelectedStudentId] = useState("");
   const [addingMember, setAddingMember] = useState(false);
   const [memberToRemove, setMemberToRemove] = useState(null);
+  const [replacementLeaderId, setReplacementLeaderId] = useState("");
   const [removingMember, setRemovingMember] = useState(false);
+  const [showAssignLeader, setShowAssignLeader] = useState(false);
+  const [leaderCandidates, setLeaderCandidates] = useState([]);
+  const [loadingLeaderCandidates, setLoadingLeaderCandidates] = useState(false);
+  const [selectedLeaderId, setSelectedLeaderId] = useState("");
+  const [assigningLeader, setAssigningLeader] = useState(false);
 
   // Deliverables update state
   const [showEditDeliverables, setShowEditDeliverables] = useState(false);
@@ -137,8 +143,8 @@ export default function AdminTeamDetail() {
   const [taskForm, setTaskForm] = useState({
     title: "",
     description: "",
-    priority: "Normal",
-    status: "Pending",
+    priority: "Medium",
+    status: "Todo",
     assignedTo: "",
     dueDate: "",
   });
@@ -269,6 +275,11 @@ export default function AdminTeamDetail() {
     }
   };
 
+  const isEligibleStudentUser = (u) => {
+    if (!u || u.is_active === false || u.is_verified === false) return false;
+    return String(u.role || "student").toLowerCase().trim() === "student";
+  };
+
   const handleOpenAddMember = async () => {
     setShowAddMember(true);
     setSelectedStudentId("");
@@ -284,7 +295,7 @@ export default function AdminTeamDetail() {
           : []),
       ]);
       const candidates = list.filter(
-        (s) => !enrolledIds.has(Number(s.id)) && s.is_active !== false,
+        (s) => isEligibleStudentUser(s) && !enrolledIds.has(Number(s.id)),
       );
       setAvailableStudents(candidates);
       if (candidates.length > 0) {
@@ -308,7 +319,7 @@ export default function AdminTeamDetail() {
         userId: Number(selectedStudentId),
         role: "member",
       });
-      setSuccess("Team member added cleanly without invite token.");
+      setSuccess("Student added to team cleanly.");
       setShowAddMember(false);
       await load();
     } catch (err) {
@@ -318,15 +329,108 @@ export default function AdminTeamDetail() {
     }
   };
 
+  const handleOpenAssignLeader = async () => {
+    setShowAssignLeader(true);
+    setSelectedLeaderId("");
+    setLoadingLeaderCandidates(true);
+    try {
+      const res = await api.get("/admin/students", { params: { limit: 200 } });
+      const list = Array.isArray(res.data?.students) ? res.data.students : [];
+      const currentLeaderId = Number(
+        data?.team?.teamLeader?.id || data?.team?.owner?.id || 0,
+      );
+      const squadIds = new Set(
+        (Array.isArray(data?.team?.members) ? data.team.members : []).map((m) =>
+          Number(m.id),
+        ),
+      );
+      const eligible = list
+        .filter(
+          (s) =>
+            isEligibleStudentUser(s) &&
+            Number(s.id) !== currentLeaderId,
+        )
+        .sort((a, b) => {
+          const aInSquad = squadIds.has(Number(a.id)) ? 0 : 1;
+          const bInSquad = squadIds.has(Number(b.id)) ? 0 : 1;
+          if (aInSquad !== bInSquad) return aInSquad - bInSquad;
+          return String(a.name || "").localeCompare(String(b.name || ""));
+        })
+        .map((s) => ({
+          ...s,
+          inSquad: squadIds.has(Number(s.id)),
+        }));
+      setLeaderCandidates(eligible);
+      if (eligible.length > 0) {
+        setSelectedLeaderId(String(eligible[0].id));
+      }
+    } catch {
+      setLeaderCandidates([]);
+    } finally {
+      setLoadingLeaderCandidates(false);
+    }
+  };
+
+  const handleAssignLeader = async (e) => {
+    e.preventDefault();
+    if (assigningLeader || !selectedLeaderId) return;
+    setAssigningLeader(true);
+    setError("");
+    setSuccess("");
+    try {
+      const res = await api.patch(`/admin/teams/${projectId}/leader`, {
+        teamLeaderId: Number(selectedLeaderId),
+      });
+      setSuccess(res.data?.message || "Team Leader updated successfully.");
+      setShowAssignLeader(false);
+      await load();
+    } catch (err) {
+      setError(getErrorMessage(err, "Unable to assign Team Leader."));
+    } finally {
+      setAssigningLeader(false);
+    }
+  };
+
+  const handlePromoteMemberToLeader = async (member) => {
+    if (assigningLeader || !member?.id) return;
+    setAssigningLeader(true);
+    setError("");
+    setSuccess("");
+    try {
+      const res = await api.patch(`/admin/teams/${projectId}/leader`, {
+        teamLeaderId: Number(member.id),
+      });
+      setSuccess(res.data?.message || `${member.name} is now Team Leader.`);
+      await load();
+    } catch (err) {
+      setError(getErrorMessage(err, "Unable to assign Team Leader."));
+    } finally {
+      setAssigningLeader(false);
+    }
+  };
+
   const handleRemoveMember = async () => {
     if (removingMember || !memberToRemove) return;
     setRemovingMember(true);
     setError("");
     setSuccess("");
     try {
-      await api.delete(`/admin/teams/${projectId}/members/${memberToRemove.id}`);
-      setSuccess("Team member removed cleanly.");
+      const payload =
+        memberToRemove.isLeader && replacementLeaderId
+          ? { newLeaderId: Number(replacementLeaderId) }
+          : undefined;
+      const res = await api.delete(
+        `/admin/teams/${projectId}/members/${memberToRemove.id}`,
+        payload ? { data: payload } : undefined,
+      );
+      setSuccess(
+        res.data?.message ||
+          (memberToRemove.isLeader
+            ? "Team Leader removed cleanly."
+            : "Team member removed cleanly."),
+      );
       setMemberToRemove(null);
+      setReplacementLeaderId("");
       await load();
     } catch (err) {
       setError(getErrorMessage(err, "Unable to remove team member."));
@@ -367,8 +471,8 @@ export default function AdminTeamDetail() {
     setTaskForm({
       title: "",
       description: "",
-      priority: "Normal",
-      status: "Pending",
+      priority: "Medium",
+      status: "Todo",
       assignedTo: data?.team?.teamLeader?.id ? String(data.team.teamLeader.id) : "",
       dueDate: "",
     });
@@ -380,8 +484,8 @@ export default function AdminTeamDetail() {
     setTaskForm({
       title: t.title || "",
       description: t.description || "",
-      priority: t.priority || "Normal",
-      status: t.status || "Pending",
+      priority: ["Low", "Medium", "High"].includes(t.priority) ? t.priority : "Medium",
+      status: ["Todo", "In Progress", "In Review", "Completed"].includes(t.status) ? t.status : "Todo",
       assignedTo: t.assignedTo?.id ? String(t.assignedTo.id) : "",
       dueDate: t.dueDate ? String(t.dueDate).split("T")[0] : "",
     });
@@ -659,26 +763,36 @@ export default function AdminTeamDetail() {
       <div className="grid gap-6 lg:grid-cols-2">
         <SectionCard
           title={`Team Roster (${memberCount})`}
-          subtitle="Team Leader and enrolled students"
+          subtitle="Student Team Leader and enrolled students (mentors cannot lead squads)"
           action={
-            <button
-              type="button"
-              onClick={handleOpenAddMember}
-              className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-xs dark:!border-white/15 dark:!bg-[#101014] dark:!text-white dark:hover:!bg-[#18181E]`}
-            >
-              <UserPlus size={13} strokeWidth={1.85} />
-              <span>Add Member</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleOpenAssignLeader}
+                className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-xs dark:!border-white/15 dark:!bg-[#101014] dark:!text-white dark:hover:!bg-[#18181E]`}
+              >
+                <Crown size={13} strokeWidth={1.85} />
+                <span>{team.teamLeader ? "Change Leader" : "Assign Leader"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenAddMember}
+                className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-xs dark:!border-white/15 dark:!bg-[#101014] dark:!text-white dark:hover:!bg-[#18181E]`}
+              >
+                <UserPlus size={13} strokeWidth={1.85} />
+                <span>Add Member</span>
+              </button>
+            </div>
           }
           className="dark:!border-white/12 dark:!bg-[#08080A]"
         >
           <div className="space-y-2.5">
-            {team.teamLeader && (
-              <Link
-                to={`/admin/students/${team.teamLeader.id}`}
-                className="flex items-center justify-between gap-3 rounded-xl border border-black/15 bg-neutral-50 p-3.5 transition hover:border-black/35 dark:border-white/15 dark:bg-[#101014] dark:hover:border-white/35"
-              >
-                <div className="flex min-w-0 items-center gap-3">
+            {team.teamLeader ? (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-black/15 bg-neutral-50 p-3.5 transition hover:border-black/35 dark:border-white/15 dark:bg-[#101014] dark:hover:border-white/35">
+                <Link
+                  to={`/admin/students/${team.teamLeader.id}`}
+                  className="flex min-w-0 flex-1 items-center gap-3"
+                >
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-neutral-950 text-xs font-extrabold text-white dark:bg-white dark:text-black">
                     {getInitials(team.teamLeader.name)}
                   </div>
@@ -706,12 +820,47 @@ export default function AdminTeamDetail() {
                         : ""}
                     </p>
                   </div>
+                </Link>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 rounded-md border border-black/12 bg-white px-2.5 py-1 text-[11px] font-bold text-neutral-900 dark:border-white/14 dark:bg-[#08080A] dark:text-white">
+                    <Crown size={12} strokeWidth={1.9} />
+                    <span>Leader</span>
+                  </span>
+                  <button
+                    type="button"
+                    title="Change Team Leader"
+                    onClick={handleOpenAssignLeader}
+                    className="cursor-pointer rounded-lg border border-black/10 bg-white p-1.5 text-neutral-600 transition hover:border-black/30 hover:text-neutral-950 dark:border-white/12 dark:bg-[#08080A] dark:text-neutral-300 dark:hover:border-white/30 dark:hover:text-white"
+                  >
+                    <ArrowRightLeft size={13} strokeWidth={1.85} />
+                  </button>
+                  <button
+                    type="button"
+                    title={`Remove Team Leader ${team.teamLeader.name}`}
+                    onClick={() => {
+                      setReplacementLeaderId("");
+                      setMemberToRemove({ ...team.teamLeader, isLeader: true });
+                    }}
+                    className="cursor-pointer rounded-lg border border-transparent p-1.5 text-neutral-400 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 dark:text-neutral-500 dark:hover:border-rose-900/50 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                  >
+                    <Trash2 size={13} strokeWidth={1.85} />
+                  </button>
                 </div>
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-black/12 bg-white px-2.5 py-1 text-[11px] font-bold text-neutral-900 dark:border-white/14 dark:bg-[#08080A] dark:text-white">
-                  <Crown size={12} strokeWidth={1.9} />
-                  <span>Leader</span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-amber-300 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/20 dark:text-amber-200">
+                <span className="font-semibold">
+                  No student Team Leader assigned yet.
                 </span>
-              </Link>
+                <button
+                  type="button"
+                  onClick={handleOpenAssignLeader}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 transition hover:bg-amber-100 dark:border-amber-500/40 dark:bg-[#101014] dark:text-amber-200 dark:hover:bg-amber-950/40"
+                >
+                  <Crown size={12} strokeWidth={1.85} />
+                  <span>Assign Leader</span>
+                </button>
+              </div>
             )}
 
             {(team.members || []).map((m) => (
@@ -745,15 +894,27 @@ export default function AdminTeamDetail() {
                     </p>
                   </div>
                 </Link>
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1.5">
                   <span className="rounded-md border border-black/10 bg-white px-2 py-0.5 text-[11px] font-semibold capitalize text-neutral-700 dark:border-white/12 dark:bg-[#08080A] dark:text-neutral-300">
                     {m.role || "Member"}
                   </span>
                   <button
                     type="button"
+                    disabled={assigningLeader}
+                    title={`Make ${m.name} Team Leader`}
+                    onClick={() => handlePromoteMemberToLeader(m)}
+                    className="cursor-pointer rounded-lg border border-black/10 bg-white p-1.5 text-neutral-600 transition hover:border-black/30 hover:text-neutral-950 disabled:opacity-50 dark:border-white/12 dark:bg-[#08080A] dark:text-neutral-300 dark:hover:border-white/30 dark:hover:text-white"
+                  >
+                    <Crown size={13} strokeWidth={1.85} />
+                  </button>
+                  <button
+                    type="button"
                     title={`Remove ${m.name} from team`}
-                    onClick={() => setMemberToRemove(m)}
-                    className="cursor-pointer rounded-lg border border-transparent p-1 text-neutral-400 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 dark:text-neutral-500 dark:hover:border-rose-900/50 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                    onClick={() => {
+                      setReplacementLeaderId("");
+                      setMemberToRemove({ ...m, isLeader: false });
+                    }}
+                    className="cursor-pointer rounded-lg border border-transparent p-1.5 text-neutral-400 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 dark:text-neutral-500 dark:hover:border-rose-900/50 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
                   >
                     <Trash2 size={13} strokeWidth={1.85} />
                   </button>
@@ -1160,9 +1321,73 @@ export default function AdminTeamDetail() {
         </form>
       </Modal>
 
-      {/* Remove Team Member Confirmation */}
+      {/* Assign / Change Team Leader Modal */}
+      <Modal
+        open={showAssignLeader}
+        onClose={() => !assigningLeader && setShowAssignLeader(false)}
+        title={team.teamLeader ? "Change Team Leader" : "Assign Team Leader"}
+        description={`Select an active verified student to lead "${team.title}". Faculty Mentors can never be assigned as Team Leader.`}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowAssignLeader(false)}
+              disabled={assigningLeader}
+              className={`${portalSecondaryBtnClass} rounded-xl dark:!border-white/15 dark:!bg-[#101014] dark:!text-white`}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="admin-assign-leader-form"
+              disabled={assigningLeader || !selectedLeaderId}
+              className={`${portalPrimaryBtnClass} rounded-xl dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200`}
+            >
+              <span>
+                {assigningLeader
+                  ? "Saving..."
+                  : team.teamLeader
+                    ? "Update Leader"
+                    : "Assign Leader"}
+              </span>
+            </button>
+          </>
+        }
+      >
+        <form
+          id="admin-assign-leader-form"
+          onSubmit={handleAssignLeader}
+          className="min-h-[220px] space-y-4"
+        >
+          <div>
+            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
+              Select Eligible Student *
+            </label>
+            {loadingLeaderCandidates ? (
+              <p className="text-xs text-neutral-500">Loading student directory...</p>
+            ) : leaderCandidates.length === 0 ? (
+              <p className="text-xs text-neutral-500">
+                No other active verified students available.
+              </p>
+            ) : (
+              <SearchableSelect
+                options={leaderCandidates.map((s) => ({
+                  value: String(s.id),
+                  label: `${s.name}${s.inSquad ? " [In Squad]" : ""} (${s.email}${s.roll_no ? ` · Roll: ${s.roll_no}` : ""})`,
+                }))}
+                value={selectedLeaderId}
+                onChange={setSelectedLeaderId}
+                placeholder="Search and select student leader..."
+                searchPlaceholder="Type student name, email, or roll..."
+              />
+            )}
+          </div>
+        </form>
+      </Modal>
+
+      {/* Remove Regular Team Member Confirmation */}
       <ConfirmDialog
-        open={Boolean(memberToRemove)}
+        open={Boolean(memberToRemove && !memberToRemove.isLeader)}
         title="Remove Team Member"
         message={`Are you sure you want to remove ${memberToRemove?.name} from "${team.title}"? Any active tasks assigned to this member will be unassigned.`}
         confirmLabel="Remove Member"
@@ -1171,6 +1396,73 @@ export default function AdminTeamDetail() {
         onConfirm={handleRemoveMember}
         onClose={() => !removingMember && setMemberToRemove(null)}
       />
+
+      {/* Remove Team Leader Modal (with optional replacement student) */}
+      <Modal
+        open={Boolean(memberToRemove?.isLeader)}
+        onClose={() => {
+          if (!removingMember) {
+            setMemberToRemove(null);
+            setReplacementLeaderId("");
+          }
+        }}
+        title="Remove Team Leader"
+        description={`Removing ${memberToRemove?.name} from "${team.title}" will unassign their active tasks and clear their leadership role.`}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setMemberToRemove(null);
+                setReplacementLeaderId("");
+              }}
+              disabled={removingMember}
+              className={`${portalSecondaryBtnClass} rounded-xl dark:!border-white/15 dark:!bg-[#101014] dark:!text-white`}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleRemoveMember}
+              disabled={removingMember}
+              className="inline-flex cursor-pointer items-center justify-center rounded-xl border border-rose-600 bg-rose-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span>
+                {removingMember
+                  ? "Removing..."
+                  : replacementLeaderId
+                    ? "Remove & Promote Replacement"
+                    : "Remove Team Leader"}
+              </span>
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-neutral-600 dark:text-neutral-300">
+            Optionally choose an enrolled student below to promote immediately as the new Team Leader, or leave it blank to remove without a replacement.
+          </p>
+          <div>
+            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
+              Replacement Team Leader (Optional)
+            </label>
+            <select
+              value={replacementLeaderId}
+              onChange={(e) => setReplacementLeaderId(e.target.value)}
+              disabled={removingMember}
+              className={`${portalInputClass} rounded-xl dark:!border-white/15 dark:!bg-[#101014] dark:!text-white`}
+            >
+              <option value="">Leave Team Leader unassigned</option>
+              {(team.members || []).map((m) => (
+                <option key={m.id} value={String(m.id)}>
+                  {m.name} ({m.email}
+                  {m.roll_no ? ` · Roll: ${m.roll_no}` : ""})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </Modal>
 
       {/* Edit Deliverables Modal */}
       <Modal
@@ -1337,9 +1629,8 @@ export default function AdminTeamDetail() {
                 className={`${portalInputClass} rounded-xl dark:!border-white/12 dark:!bg-[#101014] dark:!text-white`}
               >
                 <option value="Low">Low</option>
-                <option value="Normal">Normal</option>
+                <option value="Medium">Medium</option>
                 <option value="High">High</option>
-                <option value="Urgent">Urgent</option>
               </select>
             </div>
             <div>
@@ -1353,8 +1644,9 @@ export default function AdminTeamDetail() {
                 }
                 className={`${portalInputClass} rounded-xl dark:!border-white/12 dark:!bg-[#101014] dark:!text-white`}
               >
-                <option value="Pending">Pending</option>
+                <option value="Todo">Todo</option>
                 <option value="In Progress">In Progress</option>
+                <option value="In Review">In Review</option>
                 <option value="Completed">Completed</option>
               </select>
             </div>

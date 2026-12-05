@@ -5,6 +5,48 @@ export const AUTH_AUDIT_ACTIONS = ["LOGIN_SUCCESS", "LOGIN_FAILED", "LOGOUT"];
 const ALLOWED_AUTH_AUDIT_ACTIONS = new Set(AUTH_AUDIT_ACTIONS);
 
 /**
+ * Shared activity row formatter ensuring consistent actor details, project info, and IST timestamp.
+ */
+export const formatActivityRow = (a) => {
+    if (!a) return null;
+    const metadata = a.metadata && typeof a.metadata === "object" ? a.metadata : {};
+    return {
+        id: a.id,
+        _id: a.id,
+        project: a.project_id
+            ? {
+                  id: a.project_id,
+                  _id: a.project_id,
+                  name: a.project_title || `Project #${a.project_id}`,
+                  title: a.project_title || `Project #${a.project_id}`,
+              }
+            : null,
+        projectId: a.project_id || null,
+        projectTitle: a.project_title || null,
+        user: a.user_id
+            ? {
+                  id: a.user_id,
+                  _id: a.user_id,
+                  name: a.user_name || metadata.name || "User",
+                  email: a.user_email || metadata.email || "",
+                  role: a.user_role || metadata.role || "student",
+              }
+            : null,
+        action: a.action,
+        description: a.description,
+        entityType: a.entity_type,
+        entityId: a.entity_id,
+        email: metadata.email || a.user_email || null,
+        ip: metadata.ip || null,
+        userAgent: metadata.userAgent || null,
+        reason: metadata.reason || null,
+        timestampIST: metadata.timestampIST || (a.created_at ? formatIST(a.created_at) : null) || null,
+        metadata,
+        createdAt: a.created_at,
+    };
+};
+
+/**
  * Shared SQL predicate excluding auth audit events from normal project/dashboard activity feeds.
  */
 export const NON_AUTH_ACTIVITY_PREDICATE = (alias = "a") => {

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { getHomeRouteForUser } from "../utils/roles";
+import AuthPicture, { AUTH_MEDIA } from "../components/AuthPicture";
 import {
   Eye,
   EyeOff,
@@ -20,15 +21,6 @@ import {
   KeyRound,
 } from "lucide-react";
 
-const CAMPUS_BG_PRIMARY = "/22.png";
-const CAMPUS_BG_FALLBACK = "/techno.webp";
-
-const LEFT_CAMPUS_PRIMARY = "/3.png";
-const LEFT_CAMPUS_FALLBACK = "/techno.webp";
-
-const TECHNO_LOGO_PRIMARY = "/techno-logo.jpeg";
-const TECHNO_LOGO_FALLBACK = "/Untitled-design-2.png";
-
 export default function Register() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -38,11 +30,6 @@ export default function Register() {
   const [step, setStep] = useState(
     location.state?.step === "otp" ? "otp" : "form"
   );
-
-  // Resilient image fallbacks for local public assets
-  const [bgSrc, setBgSrc] = useState(CAMPUS_BG_PRIMARY);
-  const [leftSrc, setLeftSrc] = useState(LEFT_CAMPUS_PRIMARY);
-  const [logoSrc, setLogoSrc] = useState(TECHNO_LOGO_PRIMARY);
 
   // Registration form state
   const [form, setForm] = useState({
@@ -306,15 +293,10 @@ export default function Register() {
     >
       {/* Full-Screen Techno NJR Campus Background */}
       <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
-        <img
-          src={bgSrc}
+        <AuthPicture
+          {...AUTH_MEDIA.bg}
           alt=""
-          aria-hidden="true"
-          onError={() => {
-            if (bgSrc !== CAMPUS_BG_FALLBACK) {
-              setBgSrc(CAMPUS_BG_FALLBACK);
-            }
-          }}
+          ariaHidden
           className="h-full w-full scale-[1.015] object-cover object-center brightness-[0.86] contrast-[1.03] blur-[2px]"
         />
         <div
@@ -343,14 +325,9 @@ export default function Register() {
             </Link>
 
             <div className="inline-flex items-center gap-2 rounded-xl border border-black/10 bg-white px-2.5 py-1">
-              <img
-                src={logoSrc}
+              <AuthPicture
+                {...AUTH_MEDIA.logo}
                 alt="Techno NJR"
-                onError={() => {
-                  if (logoSrc !== TECHNO_LOGO_FALLBACK) {
-                    setLogoSrc(TECHNO_LOGO_FALLBACK);
-                  }
-                }}
                 className="h-4 w-4 rounded-full object-cover"
               />
               <a
@@ -369,14 +346,10 @@ export default function Register() {
         <main className="mt-5 grid w-full overflow-hidden rounded-2xl border border-black/12 bg-[#F8F8F6] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.38)] sm:mt-[28px] lg:min-h-[580px] lg:grid-cols-12">
           {/* Left Section: Clean Campus Photo */}
           <aside className="relative flex min-h-[210px] flex-col justify-between overflow-hidden border-b border-black/10 bg-[#1B1D1C] text-white sm:min-h-[250px] lg:col-span-5 lg:min-h-full lg:rounded-l-2xl lg:border-b-0 lg:border-r">
-            <img
-              src={leftSrc}
+            <AuthPicture
+              {...AUTH_MEDIA.card}
               alt="Techno NJR Institute of Technology Campus"
-              onError={() => {
-                if (leftSrc !== LEFT_CAMPUS_FALLBACK) {
-                  setLeftSrc(LEFT_CAMPUS_FALLBACK);
-                }
-              }}
+              fetchPriority="high"
               className="absolute inset-0 h-full w-full object-cover object-center"
             />
             <div

@@ -1,31 +1,22 @@
 import cron from "node-cron";
 import pool, { ensureCollaborationTables } from "../config/db.js";
 import { getProjectMentorIds } from "../utils/projectMentors.js";
+import { parseTimestamp, formatIST } from "../utils/formatTime.js";
+import { createNotification } from "../utils/notifications.js";
 
 let isRunning = false;
 let scheduledTask = null;
 
-const sendNotificationSafe = async (io, recipientId, title, message, type = "reminder") => {
-    const insertRes = await pool.query(
-        `INSERT INTO notifications (user_id, title, message, type, is_read, created_at)
-         VALUES ($1, $2, $3, $4, FALSE, NOW())
-         RETURNING *;`,
-        [recipientId, title, message, type]
-    );
-    if (io && insertRes.rows[0]) {
-        io.to(`user:${recipientId}`).emit("collabx_notification_received", {
-            notification: {
-                id: insertRes.rows[0].id,
-                _id: insertRes.rows[0].id,
-                title,
-                message,
-                type,
-                isRead: false,
-                createdAt: insertRes.rows[0].created_at,
-            },
-        });
-    }
-};
+const sendNotificationSafe = async (io, recipientId, title, message, type = "reminder", link = "/calendar", projectId = null) =>
+    createNotification({
+        userId: recipientId,
+        title,
+        message,
+        type,
+        link,
+        projectId,
+        io,
+    });
 
 export const checkMeetingReminders = async (io) => {
     try {
@@ -52,7 +43,9 @@ export const checkMeetingReminders = async (io) => {
 
         const nowMs = Date.now();
         for (const mtg of upcomingMeetings) {
-            const schedMs = new Date(mtg.scheduled_at).getTime();
+            const parsedSched = parseTimestamp(mtg.scheduled_at);
+            if (!parsedSched) continue;
+            const schedMs = parsedSched.getTime();
             const diffHours = (schedMs - nowMs) / (1000 * 60 * 60);
             const send1h = diffHours > 0 && diffHours <= 1.25 && !mtg.reminder_1h_sent;
             const send24h = diffHours > 1.25 && diffHours <= 24.5 && !mtg.reminder_24h_sent;
@@ -69,13 +62,13 @@ export const checkMeetingReminders = async (io) => {
             for (const mid of mentorIds) recipients.add(Number(mid));
 
             const windowLabel = send1h ? "in 1 hour" : "within 24 hours";
-            const whenText = new Date(mtg.scheduled_at).toLocaleString();
+            const whenText = formatIST(parsedSched) || parsedSched.toISOString();
             const notifTitle = send1h ? "Meeting Starting Soon (1h)" : "Upcoming Meeting Reminder (24h)";
             const notifMsg = `"${mtg.title}" for "${mtg.project_title}" starts ${windowLabel} (${whenText}).`;
 
             for (const uid of recipients) {
                 if (!uid) continue;
-                await sendNotificationSafe(io, uid, notifTitle, notifMsg, "meeting_reminder");
+                await sendNotificationSafe(io, uid, notifTitle, notifMsg, "meeting_reminder", "/calendar", mtg.project_id);
             }
 
             if (send1h) {
@@ -119,7 +112,13 @@ export const checkTaskReminders = async (io) => {
             const recipientId = task.assigned_to || task.created_by;
             if (!recipientId) continue;
 
-            const message = `Task "${task.title}" is due soon (${new Date(task.due_date).toLocaleDateString()}).`;
+            const dueText = formatIST(task.due_date, {
+                hour: undefined,
+                minute: undefined,
+                second: undefined,
+                hour12: undefined,
+            }) || String(task.due_date);
+            const message = `Task "${task.title}" is due soon (${dueText}).`;
 
             // Check if reminder was already sent today
             const existingNotif = await pool.query(`
@@ -128,7 +127,7 @@ export const checkTaskReminders = async (io) => {
             `, [recipientId, message]);
 
             if (existingNotif.rows.length === 0) {
-                await sendNotificationSafe(io, recipientId, "Task Reminder", message, "reminder");
+                await sendNotificationSafe(io, recipientId, "Task Reminder", message, "reminder", "/tasks", task.project_id);
             }
         }
     } catch (error) {

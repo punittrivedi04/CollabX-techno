@@ -33,7 +33,9 @@ import { useAuth } from "../context/AuthContext";
 import ErrorBoundary from "../components/ErrorBoundary";
 import PendingInvitationsBanner from "../components/portal/PendingInvitationsBanner";
 import SearchableSelect from "../components/portal/SearchableSelect";
+import { ConfirmDialog } from "../components/portal/PortalUI";
 import { isValidHttpUrl } from "../utils/portalHelpers";
+import { formatLocalDate } from "../utils/formatTime";
 
 const hasProjectDeliverables = (project) => {
   if (!project) return false;
@@ -170,6 +172,8 @@ export default function Projects() {
   });
   const [savingLinks, setSavingLinks] = useState(false);
   const [selectedProjectDetails, setSelectedProjectDetails] = useState(null);
+  const [confirmDeleteProjectId, setConfirmDeleteProjectId] = useState(null);
+  const [deletingProject, setDeletingProject] = useState(false);
 
   const todayStr = getTodayDateString();
 
@@ -676,16 +680,20 @@ export default function Projects() {
     }
   };
 
-  const deleteProject = async (id) => {
-    if (isDirector) return;
-    if (!window.confirm("Delete this project? This action cannot be undone.")) {
-      return;
-    }
+  const deleteProject = (id) => {
+    if (isDirector || deletingProject) return;
+    setConfirmDeleteProjectId(id);
+  };
 
+  const executeDeleteProject = async () => {
+    if (isDirector || !confirmDeleteProjectId || deletingProject) return;
+    const id = confirmDeleteProjectId;
+    setDeletingProject(true);
     setError("");
 
     try {
       await api.delete(`/projects/${id}`);
+      setConfirmDeleteProjectId(null);
 
       setAllProjects((current) =>
         current.filter((p) => String(p._id || p.id) !== String(id)),
@@ -707,6 +715,8 @@ export default function Projects() {
       window.dispatchEvent(new CustomEvent("collabx_projects_updated"));
     } catch (err) {
       setError(getError(err));
+    } finally {
+      setDeletingProject(false);
     }
   };
 
@@ -1185,7 +1195,7 @@ export default function Projects() {
                             <Award size={13} /> Faculty Mentor Review
                           </span>
                           <span className="text-[#5C6B66] dark:text-[#94A89D]">
-                            {project.reviewedAt ? new Date(project.reviewedAt).toLocaleDateString() : "Verified"}
+                            {project.reviewedAt ? formatLocalDate(project.reviewedAt) : "Verified"}
                           </span>
                         </div>
                         <p className="mt-2 text-xs leading-relaxed text-[#141A18] dark:text-slate-200 font-medium whitespace-pre-wrap">
@@ -1199,13 +1209,13 @@ export default function Projects() {
                       <div className="flex items-center gap-1.5">
                         <CalendarDays size={14} />
                         {project.deadline
-                          ? new Date(project.deadline).toLocaleDateString()
+                          ? formatLocalDate(project.deadline)
                           : "No deadline"}
                       </div>
 
                       <span>
                         Created{" "}
-                        {new Date(project.createdAt || project.created_at || Date.now()).toLocaleDateString()}
+                        {formatLocalDate(project.createdAt || project.created_at || new Date())}
                       </span>
                     </div>
 
@@ -1860,12 +1870,12 @@ export default function Projects() {
                         <CalendarDays size={13} className="text-[#5C6B66] dark:text-[#94A89D]" />
                         <span>
                           {selectedProjectDetails.deadline
-                            ? `Deadline: ${new Date(selectedProjectDetails.deadline).toLocaleDateString()}`
+                            ? `Deadline: ${formatLocalDate(selectedProjectDetails.deadline)}`
                             : "No deadline set"}
                         </span>
                       </p>
                       <p className="mt-0.5 text-xs text-[#5C6B66] dark:text-[#94A89D]">
-                        Created {new Date(selectedProjectDetails.createdAt || selectedProjectDetails.created_at || Date.now()).toLocaleDateString()}
+                        Created {formatLocalDate(selectedProjectDetails.createdAt || selectedProjectDetails.created_at || new Date())}
                       </p>
                     </div>
                   </div>
@@ -1930,7 +1940,7 @@ export default function Projects() {
                           <Award size={13} /> Faculty Mentor Review
                         </span>
                         <span className="text-[#5C6B66] dark:text-[#94A89D]">
-                          {selectedProjectDetails.reviewedAt ? new Date(selectedProjectDetails.reviewedAt).toLocaleDateString() : "Verified"}
+                          {selectedProjectDetails.reviewedAt ? formatLocalDate(selectedProjectDetails.reviewedAt) : "Verified"}
                         </span>
                       </div>
                       <p className="mt-2 text-xs leading-relaxed text-[#141A18] dark:text-slate-200 font-medium whitespace-pre-wrap">
@@ -1984,6 +1994,17 @@ export default function Projects() {
             </div>,
             document.body,
           )}
+
+        <ConfirmDialog
+          open={Boolean(confirmDeleteProjectId)}
+          onClose={() => !deletingProject && setConfirmDeleteProjectId(null)}
+          onConfirm={executeDeleteProject}
+          busy={deletingProject}
+          tone="danger"
+          title="Delete Project"
+          confirmLabel="Delete Project"
+          message="Delete this project? All tasks, chats, memberships, and invitations associated with it will be permanently deleted."
+        />
       </div>
     </ErrorBoundary>
   );

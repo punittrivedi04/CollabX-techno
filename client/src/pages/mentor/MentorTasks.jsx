@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ListTodo, Plus, RefreshCw } from "lucide-react";
+import { Edit2, ListTodo, Plus, RefreshCw, Trash2 } from "lucide-react";
 
 import api from "../../services/api";
 import {
@@ -9,6 +9,7 @@ import {
   getTodayInputDate,
 } from "../../utils/portalHelpers";
 import {
+  ConfirmDialog,
   EmptyState,
   ErrorAlert,
   LoadingState,
@@ -24,6 +25,7 @@ const EMPTY_TASK = {
   title: "",
   description: "",
   assignedTo: "",
+  status: "Todo",
   priority: "Medium",
   dueDate: "",
 };
@@ -51,6 +53,10 @@ export default function MentorTasks() {
   const [success, setSuccess] = useState("");
 
   const [showAssign, setShowAssign] = useState(false);
+  const [editingTask, setEditingTask] = useState(null);
+  const [modalError, setModalError] = useState("");
+  const [confirmDeleteTask, setConfirmDeleteTask] = useState(null);
+  const [deletingTask, setDeletingTask] = useState(false);
   const [form, setForm] = useState(EMPTY_TASK);
 
   const load = useCallback(async () => {
@@ -142,29 +148,89 @@ export default function MentorTasks() {
     });
   }, [tasks, teamFilter, statusFilter]);
 
+  const openAssignModal = () => {
+    setEditingTask(null);
+    setModalError("");
+    setForm({
+      ...EMPTY_TASK,
+      projectId: teams[0]?.id ? String(teams[0].id) : "",
+    });
+    setShowAssign(true);
+  };
+
+  const openEditModal = (task) => {
+    setEditingTask(task);
+    setModalError("");
+    setForm({
+      projectId: task.projectId ? String(task.projectId) : "",
+      title: task.title || "",
+      description: task.description || "",
+      assignedTo: task.assignedTo?.id ? String(task.assignedTo.id) : "",
+      status: task.status || "Todo",
+      priority: task.priority || "Medium",
+      dueDate: task.dueDate ? String(task.dueDate).slice(0, 10) : "",
+    });
+    setShowAssign(true);
+  };
+
   const handleAssign = async (e) => {
     e.preventDefault();
     if (saving) return;
     setSaving(true);
+    setModalError("");
     setError("");
     setSuccess("");
     try {
-      await api.post("/mentor/tasks", {
-        projectId: Number(form.projectId),
+      const payload = {
         title: form.title.trim(),
         description: form.description.trim(),
         assignedTo: form.assignedTo ? Number(form.assignedTo) : null,
         priority: form.priority,
         dueDate: form.dueDate || null,
-      });
-      setSuccess(`Assigned task "${form.title.trim()}" successfully.`);
+      };
+      if (editingTask) {
+        await api.patch(`/tasks/${editingTask.id}`, {
+          ...payload,
+          status: form.status || "Todo",
+        });
+        setSuccess(`Updated task "${form.title.trim()}" successfully.`);
+      } else {
+        await api.post("/mentor/tasks", {
+          projectId: Number(form.projectId),
+          ...payload,
+        });
+        setSuccess(`Assigned task "${form.title.trim()}" successfully.`);
+      }
       setShowAssign(false);
+      setEditingTask(null);
       setForm({ ...EMPTY_TASK, projectId: form.projectId });
       await load();
+      window.dispatchEvent(new CustomEvent("collabx_tasks_updated"));
     } catch (err) {
-      setError(getErrorMessage(err, "Unable to assign task."));
+      setModalError(
+        getErrorMessage(err, editingTask ? "Unable to update task." : "Unable to assign task."),
+      );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const executeDeleteTask = async () => {
+    if (!confirmDeleteTask || deletingTask) return;
+    setDeletingTask(true);
+    setError("");
+    setSuccess("");
+    try {
+      await api.delete(`/tasks/${confirmDeleteTask.id}`);
+      setSuccess(`Task "${confirmDeleteTask.title}" deleted successfully.`);
+      setConfirmDeleteTask(null);
+      await load();
+      window.dispatchEvent(new CustomEvent("collabx_tasks_updated"));
+    } catch (err) {
+      setConfirmDeleteTask(null);
+      setError(getErrorMessage(err, "Unable to delete task."));
+    } finally {
+      setDeletingTask(false);
     }
   };
 
@@ -187,7 +253,7 @@ export default function MentorTasks() {
           <button
             type="button"
             disabled={teams.length === 0}
-            onClick={() => setShowAssign(true)}
+            onClick={openAssignModal}
             className={`${portalPrimaryBtnClass} w-full justify-center rounded-xl dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200 sm:w-auto`}
           >
             <Plus size={15} strokeWidth={2} />
@@ -250,7 +316,7 @@ export default function MentorTasks() {
               teams.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setShowAssign(true)}
+                  onClick={openAssignModal}
                   className={`${portalPrimaryBtnClass} rounded-xl dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200`}
                 >
                   <Plus size={14} strokeWidth={2} />
@@ -263,7 +329,7 @@ export default function MentorTasks() {
       ) : (
         <div className="overflow-hidden rounded-2xl border border-black/12 bg-white shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[740px] text-left text-xs">
+            <table className="w-full min-w-[820px] text-left text-xs">
               <thead className="border-b border-black/10 bg-neutral-50 text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:border-white/10 dark:bg-[#101014] dark:text-neutral-400">
                 <tr>
                   <th className="px-5 py-3.5">Task</th>
@@ -271,6 +337,7 @@ export default function MentorTasks() {
                   <th className="px-4 py-3.5">Assigned Student</th>
                   <th className="px-4 py-3.5">Priority / Status</th>
                   <th className="px-4 py-3.5">Due Date</th>
+                  <th className="px-4 py-3.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/10 dark:divide-white/10">
@@ -309,6 +376,28 @@ export default function MentorTasks() {
                     <td className="px-4 py-3.5 tabular-nums text-neutral-500 dark:text-neutral-400">
                       {formatDate(t.dueDate)}
                     </td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(t)}
+                          title={`Edit ${t.title}`}
+                          className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-2.5 py-1.5 text-[11px] dark:!border-white/15 dark:!bg-[#101014] dark:!text-white dark:hover:!bg-[#18181E]`}
+                        >
+                          <Edit2 size={12} strokeWidth={1.85} />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteTask(t)}
+                          title={`Delete ${t.title}`}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-600 transition hover:bg-rose-100 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-400 dark:hover:bg-rose-950/50"
+                        >
+                          <Trash2 size={12} strokeWidth={1.85} />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -319,17 +408,29 @@ export default function MentorTasks() {
 
       <Modal
         open={showAssign}
-        onClose={() => !saving && setShowAssign(false)}
-        title="Create & Assign Task"
-        description="Assign a deliverable to a student within one of your authorized teams."
+        onClose={() => {
+          if (!saving) {
+            setShowAssign(false);
+            setEditingTask(null);
+            setModalError("");
+          }
+        }}
+        title={editingTask ? "Edit Task" : "Create & Assign Task"}
+        description={
+          editingTask
+            ? "Update task title, details, assignee, status, priority, or due date."
+            : "Assign a deliverable to a student within one of your authorized teams."
+        }
       >
         <form onSubmit={handleAssign} className="space-y-4">
+          <ErrorAlert message={modalError} onDismiss={() => setModalError("")} />
           <div>
             <label className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
               Team / Project *
             </label>
             <select
               required
+              disabled={Boolean(editingTask)}
               value={form.projectId}
               onChange={(e) =>
                 setForm({
@@ -338,7 +439,7 @@ export default function MentorTasks() {
                   assignedTo: "",
                 })
               }
-              className={`${portalInputClass} rounded-xl dark:!border-white/12 dark:!bg-[#101014] dark:!text-white`}
+              className={`${portalInputClass} rounded-xl disabled:opacity-70 dark:!border-white/12 dark:!bg-[#101014] dark:!text-white`}
             >
               <option value="">Select team...</option>
               {teams.map((t) => (
@@ -414,22 +515,45 @@ export default function MentorTasks() {
               </select>
             </div>
           </div>
-          <div>
-            <label className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
-              Due Date
-            </label>
-            <input
-              type="date"
-              min={getTodayInputDate()}
-              value={form.dueDate}
-              onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
-              className={`${portalInputClass} rounded-xl dark:!border-white/12 dark:!bg-[#101014] dark:!text-white`}
-            />
+          <div className={`grid gap-3 ${editingTask ? "sm:grid-cols-2" : ""}`}>
+            {editingTask && (
+              <div>
+                <label className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
+                  Status
+                </label>
+                <select
+                  value={form.status}
+                  onChange={(e) => setForm({ ...form, status: e.target.value })}
+                  className={`${portalInputClass} rounded-xl dark:!border-white/12 dark:!bg-[#101014] dark:!text-white`}
+                >
+                  <option value="Todo">Todo</option>
+                  <option value="In Progress">In Progress</option>
+                  <option value="In Review">In Review</option>
+                  <option value="Completed">Completed</option>
+                </select>
+              </div>
+            )}
+            <div>
+              <label className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400">
+                Due Date
+              </label>
+              <input
+                type="date"
+                {...(!editingTask ? { min: getTodayInputDate() } : {})}
+                value={form.dueDate}
+                onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
+                className={`${portalInputClass} rounded-xl dark:!border-white/12 dark:!bg-[#101014] dark:!text-white`}
+              />
+            </div>
           </div>
           <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
             <button
               type="button"
-              onClick={() => setShowAssign(false)}
+              onClick={() => {
+                setShowAssign(false);
+                setEditingTask(null);
+                setModalError("");
+              }}
               className={`${portalSecondaryBtnClass} w-full justify-center rounded-xl dark:!border-white/15 dark:!bg-[#101014] dark:!text-white sm:w-auto`}
             >
               <span>Cancel</span>
@@ -439,11 +563,30 @@ export default function MentorTasks() {
               disabled={saving}
               className={`${portalPrimaryBtnClass} w-full justify-center rounded-xl dark:!border-white/15 dark:!bg-white dark:!text-black dark:hover:!bg-neutral-200 sm:w-auto`}
             >
-              <span>{saving ? "Assigning..." : "Create & Assign"}</span>
+              <span>
+                {saving
+                  ? editingTask
+                    ? "Saving..."
+                    : "Assigning..."
+                  : editingTask
+                    ? "Save Changes"
+                    : "Create & Assign"}
+              </span>
             </button>
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteTask)}
+        title="Delete Task"
+        message={`Are you sure you want to delete "${confirmDeleteTask?.title}"? This action cannot be undone.`}
+        confirmLabel="Delete Task"
+        tone="danger"
+        busy={deletingTask}
+        onConfirm={executeDeleteTask}
+        onClose={() => !deletingTask && setConfirmDeleteTask(null)}
+      />
     </div>
   );
 }

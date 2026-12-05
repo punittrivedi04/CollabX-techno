@@ -83,8 +83,8 @@ export const formatProject = (p, members = [], owner = null, mentors = null) => 
         ? mentors
         : Array.isArray(p.mentors)
             ? p.mentors
-            : p.mentor_id
-                ? [{ id: p.mentor_id, _id: p.mentor_id, name: p.mentor_name || "Faculty Mentor", email: p.mentor_email || "" }]
+            : p.mentor
+                ? [p.mentor]
                 : [];
     const primaryMentor = mentorList[0] || p.mentor || null;
     // Ensure owner is NEVER duplicated in members list
@@ -124,7 +124,7 @@ export const formatProject = (p, members = [], owner = null, mentors = null) => 
         progress: progressVal,
         deadline: p.deadline || null,
         owner_id: p.owner_id,
-        mentor_id: p.mentor_id || primaryMentor?.id || null,
+        mentor_id: primaryMentor?.id || null,
         mentor: primaryMentor,
         mentors: mentorList,
         owner: ownerObj,
@@ -181,6 +181,8 @@ export const formatNotification = (n) => {
         title: n.title || "Notification",
         message: n.message,
         type: n.type || "general",
+        link: n.link || null,
+        metadata: n.metadata && typeof n.metadata === "object" ? n.metadata : {},
         isRead: Boolean(n.is_read),
         userId: n.user_id,
         recipient: n.user_id,

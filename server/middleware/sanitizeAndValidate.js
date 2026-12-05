@@ -21,6 +21,8 @@ const URL_FIELD_NAMES = new Set([
     "demo_url",
     "ppturl",
     "ppt_url",
+    "meetinglink",
+    "meeting_link",
     "repourl",
     "repo_url",
     "websiteurl",

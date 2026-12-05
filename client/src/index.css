@@ -167,6 +167,16 @@ input::-webkit-caps-lock-indicator {
   background-color: var(--scrollbar-thumb-hover);
 }
 
+/* Hide scrollbars cleanly where custom scrollable rails should stay sleek */
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
 /* Emerald & Lime GPU-Accelerated Animations */
 @keyframes emerald-pulse {
 

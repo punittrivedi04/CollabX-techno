@@ -14,20 +14,31 @@ import {
 } from "lucide-react";
 
 import api from "../../services/api";
-import { formatLocalDateTime, parseTimestamp } from "../../utils/formatTime";
-import { getErrorMessage, isValidHttpUrl } from "../../utils/portalHelpers";
-import { Modal, portalPrimaryBtnClass, portalSecondaryBtnClass } from "./PortalUI";
+import { formatLocalDate, formatLocalDateTime, parseTimestamp } from "../../utils/formatTime";
+import { getErrorMessage, isCompletedTaskStatus, isValidHttpUrl } from "../../utils/portalHelpers";
+import { ConfirmDialog, Modal, portalPrimaryBtnClass, portalSecondaryBtnClass } from "./PortalUI";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const toDayKey = (date) => {
   if (!date || Number.isNaN(date.getTime())) return "";
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
 };
 
 const toTimeInputValue = (date) => {
   if (!date || Number.isNaN(date.getTime())) return "10:00";
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+  return parts.startsWith("24:") ? `00:${parts.slice(3)}` : parts;
 };
 
 const TYPE_STYLES = {
@@ -82,6 +93,7 @@ export default function CalendarMeetingsSection({
   const [editingMeeting, setEditingMeeting] = useState(null);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
+  const [confirmDeleteMeetingId, setConfirmDeleteMeetingId] = useState(null);
   const [modalError, setModalError] = useState("");
   const [form, setForm] = useState({
     title: "",
@@ -180,12 +192,13 @@ export default function CalendarMeetingsSection({
           kind: "deadline",
           id: "project-deadline",
           title: "Project Submission Deadline",
-          timeLabel: dl.toLocaleDateString(),
+          timeLabel: formatLocalDate(dl),
         });
       }
     }
 
     for (const t of taskDeadlines) {
+      if (isCompletedTaskStatus(t.status)) continue;
       const td = parseTimestamp(t.dueDate);
       if (!td) continue;
       pushItem(toDayKey(td), {
@@ -193,7 +206,7 @@ export default function CalendarMeetingsSection({
         id: `task-${t.id}`,
         title: `Task Due: ${t.title}`,
         description: `Assigned to ${t.assignedToName || "Unassigned"} · ${t.status || "Todo"}`,
-        timeLabel: td.toLocaleDateString(),
+        timeLabel: formatLocalDate(td),
       });
     }
 
@@ -307,8 +320,8 @@ export default function CalendarMeetingsSection({
       return;
     }
 
-    const scheduledLocal = new Date(`${form.date}T${form.time}:00`);
-    if (Number.isNaN(scheduledLocal.getTime())) {
+    const scheduledLocal = parseTimestamp(`${form.date}T${form.time}:00+05:30`);
+    if (!scheduledLocal || Number.isNaN(scheduledLocal.getTime())) {
       setModalError("Invalid date or time.");
       return;
     }
@@ -348,14 +361,19 @@ export default function CalendarMeetingsSection({
     }
   };
 
-  const handleDeleteMeeting = async (meetingId) => {
+  const handleDeleteMeeting = (meetingId) => {
     if (!canSchedule || deletingId) return;
-    if (!window.confirm("Cancel and delete this scheduled meeting?")) return;
+    setConfirmDeleteMeetingId(meetingId);
+  };
 
+  const executeDeleteMeeting = async () => {
+    if (!canSchedule || !confirmDeleteMeetingId || deletingId) return;
+    const meetingId = confirmDeleteMeetingId;
     setDeletingId(meetingId);
     setError("");
     try {
       await api.delete(`/projects/${projectId}/meetings/${meetingId}`);
+      setConfirmDeleteMeetingId(null);
       await loadCalendarData();
       window.dispatchEvent(
         new CustomEvent("collabx_meetings_updated", { detail: { projectId } }),
@@ -372,9 +390,11 @@ export default function CalendarMeetingsSection({
     year: "numeric",
   });
   const selectedWeekdayLabel = selectedDateObj.toLocaleDateString("en-US", {
+    timeZone: "Asia/Kolkata",
     weekday: "long",
   });
   const selectedDateLabel = selectedDateObj.toLocaleDateString("en-US", {
+    timeZone: "Asia/Kolkata",
     day: "numeric",
     month: "long",
     year: "numeric",
@@ -954,6 +974,17 @@ export default function CalendarMeetingsSection({
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteMeetingId)}
+        onClose={() => !deletingId && setConfirmDeleteMeetingId(null)}
+        onConfirm={executeDeleteMeeting}
+        busy={Boolean(deletingId)}
+        tone="danger"
+        title="Cancel Scheduled Meeting"
+        confirmLabel="Cancel Meeting"
+        message="Cancel and delete this scheduled meeting? Team members will no longer see it on the project calendar."
+      />
     </section>
   );
 }

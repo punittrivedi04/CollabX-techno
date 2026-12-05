@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Boxes,
   Check,
   CheckCircle2,
   Clock,
   Cpu,
-  HandHelping,
   Laptop,
   LoaderCircle,
+  Pencil,
   Plus,
   Search,
   ShieldCheck,
@@ -17,10 +17,11 @@ import {
 
 import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
-import { formatLocalDate, formatRelativeTimeLocal } from "../utils/formatTime";
+import { formatLocalDate, formatLocalDateTime, formatRelativeTimeLocal } from "../utils/formatTime";
 import { getErrorMessage } from "../utils/portalHelpers";
 import { getEffectiveRole } from "../utils/roles";
 import {
+  ConfirmDialog,
   EmptyState,
   ErrorAlert,
   Modal,
@@ -67,8 +68,6 @@ const URGENCY_STYLES = {
 
 const STATUS_STYLES = {
   Open: "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300",
-  "Help Offered":
-    "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300",
   Fulfilled:
     "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/40 dark:text-blue-300",
   Closed:
@@ -79,9 +78,11 @@ export default function RequirementHub() {
   const { user: currentUser } = useAuth();
   const currentUserId = currentUser?.id || currentUser?._id;
   const effectiveRole = getEffectiveRole(currentUser);
+  const isStudent = effectiveRole === "student";
   const isDirector = effectiveRole === "director";
   const isAdmin = effectiveRole === "admin";
-  const isMentorOrAdmin = effectiveRole === "mentor" || isAdmin;
+  const isMentor = effectiveRole === "mentor";
+  const canMarkGiven = isAdmin || isDirector;
 
   const [requests, setRequests] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -94,9 +95,11 @@ export default function RequirementHub() {
   const [categoryFilter, setCategoryFilter] = useState("All");
   const [search, setSearch] = useState("");
 
-  // Request Modal
+  // Request Modal (Create & Edit)
   const [showRequestModal, setShowRequestModal] = useState(false);
+  const [editingRequest, setEditingRequest] = useState(null);
   const [submittingReq, setSubmittingReq] = useState(false);
+  const [modalError, setModalError] = useState("");
   const [reqForm, setReqForm] = useState({
     title: "",
     requirementType: "Hardware",
@@ -108,43 +111,93 @@ export default function RequirementHub() {
     description: "",
   });
 
-  // Offer Help Modal
-  const [offerTarget, setOfferTarget] = useState(null);
-  const [submittingOffer, setSubmittingOffer] = useState(false);
-  const [offerForm, setOfferForm] = useState({
-    offerType: "Lend",
-    message: "",
-    contactInfo: "",
-  });
+  const leaderProjects = useMemo(() => {
+    if (!isStudent || !currentUserId) return [];
+    const uid = String(currentUserId);
+    return projects.filter((p) => {
+      if (!p) return false;
+      const ownerId = String(p.owner_id || p.owner?.id || p.owner?._id || p.owner || "");
+      if (ownerId && ownerId === uid) return true;
+      const list = Array.isArray(p.members)
+        ? p.members
+        : Array.isArray(p.teamMembers)
+          ? p.teamMembers
+          : [];
+      return list.some(
+        (m) =>
+          String(m?._id || m?.id || m?.user?._id || m?.user || m) === uid &&
+          ["leader", "lead", "team leader", "team_leader"].includes(
+            String(m?.role || "").toLowerCase().trim(),
+          ),
+      );
+    });
+  }, [isStudent, projects, currentUserId]);
+
+  const isTeamLeader = isStudent && leaderProjects.length > 0;
+  const canPostRequirement = isAdmin || isMentor || isTeamLeader;
+  const modalProjects = isStudent ? leaderProjects : projects;
+
+  const projectHasMentor = useCallback((proj) => {
+    if (!proj) return false;
+    if (Array.isArray(proj.mentors) && proj.mentors.length > 0) return true;
+    if (proj.mentor && (proj.mentor.id || proj.mentor._id)) return true;
+    return false;
+  }, []);
+
+  const selectedModalProject = useMemo(
+    () =>
+      modalProjects.find(
+        (p) => String(p.id || p._id) === String(reqForm.projectId),
+      ) || null,
+    [modalProjects, reqForm.projectId],
+  );
+
+  const selectedProjectMissingMentor =
+    isStudent &&
+    Boolean(selectedModalProject) &&
+    !projectHasMentor(selectedModalProject);
 
   const [busyActionId, setBusyActionId] = useState(null);
+  const [confirmDeleteItem, setConfirmDeleteItem] = useState(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [totalCount, setTotalCount] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async ({ append = false, offset = 0 } = {}) => {
     try {
       setError("");
-      const params = {};
+      const params = { limit: 50, offset };
       if (typeFilter !== "All") params.requirementType = typeFilter;
       if (statusFilter === "Mine") params.mine = "true";
       else if (statusFilter === "Pending Verification")
         params.verificationStatus = "Pending Verification";
+      else if (statusFilter === "Given") params.status = "Fulfilled";
       else if (statusFilter !== "All") params.status = statusFilter;
       if (categoryFilter !== "All") params.category = categoryFilter;
       if (search.trim()) params.search = search.trim();
 
       const [reqRes, projRes] = await Promise.all([
         api.get("/requirements", { params }),
-        api.get("/projects").catch(() => ({ data: { projects: [] } })),
+        append ? Promise.resolve(null) : api.get("/projects", { params: { limit: 500 } }).catch(() => ({ data: { projects: [] } })),
       ]);
-      setRequests(
-        Array.isArray(reqRes.data?.requests) ? reqRes.data.requests : [],
-      );
-      setProjects(
-        Array.isArray(projRes.data?.projects) ? projRes.data.projects : [],
-      );
+      const nextList = Array.isArray(reqRes.data?.requests) ? reqRes.data.requests : [];
+      setRequests((prev) => {
+        if (!append) return nextList;
+        const seen = new Set(prev.map((r) => r.id));
+        return [...prev, ...nextList.filter((r) => !seen.has(r.id))];
+      });
+      setHasMore(Boolean(reqRes.data?.hasMore));
+      setTotalCount(Number(reqRes.data?.totalCount ?? nextList.length));
+      if (projRes) {
+        setProjects(
+          Array.isArray(projRes.data?.projects) ? projRes.data.projects : [],
+        );
+      }
     } catch (err) {
       setError(getErrorMessage(err, "Unable to load requirements."));
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
   }, [typeFilter, statusFilter, categoryFilter, search]);
 
@@ -152,23 +205,25 @@ export default function RequirementHub() {
     let active = true;
     (async () => {
       try {
-        const params = {};
+        const params = { limit: 50, offset: 0 };
         if (typeFilter !== "All") params.requirementType = typeFilter;
         if (statusFilter === "Mine") params.mine = "true";
         else if (statusFilter === "Pending Verification")
           params.verificationStatus = "Pending Verification";
+        else if (statusFilter === "Given") params.status = "Fulfilled";
         else if (statusFilter !== "All") params.status = statusFilter;
         if (categoryFilter !== "All") params.category = categoryFilter;
         if (search.trim()) params.search = search.trim();
 
         const [reqRes, projRes] = await Promise.all([
           api.get("/requirements", { params }),
-          api.get("/projects").catch(() => ({ data: { projects: [] } })),
+          api.get("/projects", { params: { limit: 500 } }).catch(() => ({ data: { projects: [] } })),
         ]);
         if (!active) return;
-        setRequests(
-          Array.isArray(reqRes.data?.requests) ? reqRes.data.requests : [],
-        );
+        const nextList = Array.isArray(reqRes.data?.requests) ? reqRes.data.requests : [];
+        setRequests(nextList);
+        setHasMore(Boolean(reqRes.data?.hasMore));
+        setTotalCount(Number(reqRes.data?.totalCount ?? nextList.length));
         setProjects(
           Array.isArray(projRes.data?.projects) ? projRes.data.projects : [],
         );
@@ -180,7 +235,7 @@ export default function RequirementHub() {
       }
     })();
 
-    const onUpdated = () => loadData();
+    const onUpdated = () => loadData({ append: false, offset: 0 });
     window.addEventListener("collabx_hardware_updated", onUpdated);
     return () => {
       active = false;
@@ -188,14 +243,116 @@ export default function RequirementHub() {
     };
   }, [typeFilter, statusFilter, categoryFilter, search, loadData]);
 
+  const resetRequestForm = useCallback(
+    (defaultProjectId = "") => ({
+      title: "",
+      requirementType: "Hardware",
+      category: "Microcontroller / Boards",
+      quantity: 1,
+      urgency: "Medium",
+      projectId: defaultProjectId,
+      neededBy: "",
+      description: "",
+    }),
+    [],
+  );
+
+  const openRequestModal = () => {
+    if (!canPostRequirement) return;
+    setEditingRequest(null);
+    setModalError("");
+    const defaultPid = isStudent
+      ? String(leaderProjects[0]?.id || leaderProjects[0]?._id || "")
+      : "";
+    setReqForm(resetRequestForm(defaultPid));
+    setShowRequestModal(true);
+  };
+
+  const canModifyCardItem = useCallback(
+    (reqItem) => {
+      if (!reqItem || !currentUserId) return { canEdit: false, canDelete: false };
+      const uid = String(currentUserId);
+      const isMine = String(reqItem.requesterId) === uid;
+      if (isAdmin) {
+        return { canEdit: true, canDelete: true };
+      }
+      if (!isMentor) {
+        return { canEdit: false, canDelete: false };
+      }
+      const hasProjectMentors =
+        Array.isArray(reqItem.projectMentors) && reqItem.projectMentors.length > 0;
+      const inReqMentors =
+        hasProjectMentors &&
+        reqItem.projectMentors.some((m) => String(m?.id || m?._id) === uid);
+      const inMyMentoredProjects =
+        Boolean(reqItem.projectId) &&
+        projects.some((p) => String(p.id || p._id) === String(reqItem.projectId));
+      const isDirectStudentMentor =
+        Boolean(reqItem.requester?.mentorId) &&
+        String(reqItem.requester.mentorId) === uid;
+      const isVerifier =
+        Boolean(reqItem.verifiedById) && String(reqItem.verifiedById) === uid;
+
+      const allowed = reqItem.projectId
+        ? inReqMentors ||
+          inMyMentoredProjects ||
+          (!hasProjectMentors && (isMine || isVerifier || isDirectStudentMentor))
+        : isMine || isVerifier || isDirectStudentMentor;
+      return {
+        canEdit: allowed,
+        canDelete: allowed,
+      };
+    },
+    [currentUserId, isMentor, isAdmin, projects],
+  );
+
+  const openEditModal = (reqItem) => {
+    const { canEdit } = canModifyCardItem(reqItem);
+    if (!canEdit) return;
+    setEditingRequest(reqItem);
+    setModalError("");
+    setReqForm({
+      title: reqItem.title || "",
+      requirementType: reqItem.requirementType || "Hardware",
+      category: reqItem.category || "Other",
+      quantity: Number(reqItem.quantity) || 1,
+      urgency: reqItem.urgency || "Medium",
+      projectId: reqItem.projectId ? String(reqItem.projectId) : "",
+      neededBy: reqItem.neededBy ? String(reqItem.neededBy).slice(0, 10) : "",
+      description: reqItem.description || "",
+    });
+    setShowRequestModal(true);
+  };
+
   const handleCreateRequest = async (e) => {
     e.preventDefault();
-    if (submittingReq || isDirector) return;
-    setSubmittingReq(true);
+    const isEditing = Boolean(editingRequest);
+    if (submittingReq) return;
+    if (isEditing) {
+      if (!canModifyCardItem(editingRequest).canEdit) {
+        return;
+      }
+    } else if (!canPostRequirement) {
+      return;
+    }
+    setModalError("");
     setError("");
     setSuccess("");
+
+    if (!isEditing && isStudent) {
+      if (!selectedModalProject) {
+        setModalError("Please select your Team Leader project.");
+        return;
+      }
+      if (!projectHasMentor(selectedModalProject)) {
+        setModalError("Atleast 1 mentor needed in your project");
+        return;
+      }
+    }
+
+    setSubmittingReq(true);
     try {
-      const res = await api.post("/requirements", {
+      const payload = {
         title: reqForm.title.trim(),
         requirementType: reqForm.requirementType,
         category: reqForm.category,
@@ -204,34 +361,49 @@ export default function RequirementHub() {
         projectId: reqForm.projectId ? Number(reqForm.projectId) : null,
         neededBy: reqForm.neededBy || null,
         description: reqForm.description.trim(),
-      });
-      setSuccess(
-        res.data?.message ||
-          (isMentorOrAdmin
-            ? "Requirement posted to Requirement Hub."
-            : "Requirement submitted for Mentor verification."),
-      );
-      setShowRequestModal(false);
-      setReqForm({
-        title: "",
-        requirementType: "Hardware",
-        category: "Microcontroller / Boards",
-        quantity: 1,
-        urgency: "Medium",
-        projectId: "",
-        neededBy: "",
-        description: "",
-      });
-      await loadData();
+      };
+
+      if (isEditing) {
+        const res = await api.patch(`/requirements/${editingRequest.id}`, payload);
+        const updatedReq = res.data?.request || res.data?.data || null;
+        if (updatedReq) {
+          setRequests((prev) =>
+            prev.map((item) => (String(item.id) === String(editingRequest.id) ? updatedReq : item)),
+          );
+        }
+        setSuccess(res.data?.message || "Requirement updated.");
+        setEditingRequest(null);
+        setShowRequestModal(false);
+        setReqForm(resetRequestForm());
+        await loadData({ append: false, offset: 0 });
+      } else {
+        const res = await api.post("/requirements", payload);
+        setSuccess(
+          res.data?.message ||
+            (isMentor
+              ? "Requirement posted directly to Admin & Director portals as Verified."
+              : isAdmin
+                ? "Requirement posted to Requirement Hub."
+                : "Requirement submitted for Mentor verification."),
+        );
+        setShowRequestModal(false);
+        setReqForm(resetRequestForm());
+        await loadData({ append: false, offset: 0 });
+      }
     } catch (err) {
-      setError(getErrorMessage(err, "Failed to submit requirement."));
+      setModalError(
+        getErrorMessage(
+          err,
+          isEditing ? "Failed to update requirement." : "Failed to submit requirement.",
+        ),
+      );
     } finally {
       setSubmittingReq(false);
     }
   };
 
   const handleVerifyRequest = async (requestId, decision) => {
-    if (!isMentorOrAdmin || busyActionId) return;
+    if (!isMentor || busyActionId) return;
     setBusyActionId(requestId);
     setError("");
     setSuccess("");
@@ -253,104 +425,112 @@ export default function RequirementHub() {
     }
   };
 
-  const handleOfferHelp = async (e) => {
-    e.preventDefault();
-    if (submittingOffer || !offerTarget || isDirector) return;
-    setSubmittingOffer(true);
-    setError("");
-    setSuccess("");
-    try {
-      const res = await api.post(`/requirements/${offerTarget.id}/offer`, {
-        offerType: offerForm.offerType,
-        message: offerForm.message.trim(),
-        contactInfo: offerForm.contactInfo.trim(),
-      });
-      setSuccess(res.data?.message || "Help offer sent to requester!");
-      setOfferTarget(null);
-      setOfferForm({ offerType: "Lend", message: "", contactInfo: "" });
-      await loadData();
-    } catch (err) {
-      setError(getErrorMessage(err, "Unable to submit help offer."));
-    } finally {
-      setSubmittingOffer(false);
-    }
-  };
-
-  const handleRespondOffer = async (requestId, offerId, decision) => {
-    if (busyActionId || isDirector) return;
-    setBusyActionId(offerId);
-    setError("");
-    setSuccess("");
-    try {
-      const res = await api.patch(
-        `/requirements/${requestId}/offers/${offerId}`,
-        { decision },
-      );
-      setSuccess(res.data?.message || "Offer updated.");
-      await loadData();
-    } catch (err) {
-      setError(getErrorMessage(err, "Unable to respond to offer."));
-    } finally {
-      setBusyActionId(null);
-    }
-  };
-
-  const handleUpdateStatus = async (requestId, nextStatus) => {
-    if (busyActionId || isDirector) return;
+  const handleMarkGiven = async (requestId, given = true) => {
+    if (busyActionId || !canMarkGiven) return;
     setBusyActionId(requestId);
     setError("");
     setSuccess("");
     try {
-      const res = await api.patch(`/requirements/${requestId}/status`, {
-        status: nextStatus,
+      const res = await api.patch(`/requirements/${requestId}/given`, {
+        given,
       });
-      setSuccess(res.data?.message || `Marked as ${nextStatus}.`);
+      setSuccess(
+        res.data?.message ||
+          (given ? "Marked as Given." : "Requirement reopened."),
+      );
       await loadData();
     } catch (err) {
-      setError(getErrorMessage(err, "Unable to update status."));
+      setError(getErrorMessage(err, "Unable to update Given status."));
     } finally {
       setBusyActionId(null);
     }
   };
 
-  const handleDelete = async (requestId) => {
-    if (busyActionId || isDirector) return;
-    if (!window.confirm("Remove this requirement from Requirement Hub?")) return;
+  const handleDelete = (reqItem) => {
+    if (busyActionId) return;
+    const { canDelete } = canModifyCardItem(reqItem);
+    if (!canDelete) return;
+    setConfirmDeleteItem(reqItem);
+  };
+
+  const executeDelete = async () => {
+    if (!confirmDeleteItem || busyActionId) return;
+    const { canDelete } = canModifyCardItem(confirmDeleteItem);
+    if (!canDelete) return;
+    const requestId = confirmDeleteItem.id;
     setBusyActionId(requestId);
     setError("");
     setSuccess("");
     try {
       const res = await api.delete(`/requirements/${requestId}`);
-      setSuccess(res.data?.message || "Requirement removed.");
-      await loadData();
+      setConfirmDeleteItem(null);
+      setRequests((prev) => prev.filter((item) => String(item.id) !== String(requestId)));
+      setTotalCount((prev) => Math.max(0, Number(prev || 1) - 1));
+      setSuccess(res.data?.message || "Requirement deleted.");
+      await loadData({ append: false, offset: 0 });
     } catch (err) {
+      setConfirmDeleteItem(null);
       setError(getErrorMessage(err, "Unable to delete requirement."));
     } finally {
       setBusyActionId(null);
     }
   };
 
-  const pendingVerificationRequests = requests.filter(
+  const accessibleProjectIds = useMemo(
+    () => new Set(projects.map((p) => String(p?.id || p?._id || "")).filter(Boolean)),
+    [projects],
+  );
+
+  const visibleRequests = useMemo(() => {
+    if (isAdmin || isDirector) return requests;
+    if (!currentUserId) return [];
+    const uid = String(currentUserId);
+
+    return requests.filter((reqItem) => {
+      if (!reqItem) return false;
+      const isMine = String(reqItem.requesterId) === uid;
+      const pid = reqItem.projectId ? String(reqItem.projectId) : "";
+
+      if (isMentor) {
+        if (!pid) return isMine;
+        const mentors = Array.isArray(reqItem.projectMentors) ? reqItem.projectMentors : [];
+        if (mentors.some((m) => String(m?.id || m?._id) === uid)) return true;
+        if (accessibleProjectIds.has(pid)) return true;
+        return mentors.length === 0 && isMine;
+      }
+
+      if (isStudent) {
+        if (!pid) return isMine;
+        return (
+          accessibleProjectIds.has(pid) ||
+          String(reqItem.teamLeader?.id || reqItem.teamLeader?._id || "") === uid
+        );
+      }
+
+      return false;
+    });
+  }, [requests, isAdmin, isDirector, isMentor, isStudent, currentUserId, accessibleProjectIds]);
+
+  const pendingVerificationRequests = visibleRequests.filter(
     (r) => r.verificationStatus === "Pending Verification",
   );
 
-  const modalCategories =
+  const baseModalCategories =
     reqForm.requirementType === "Software"
       ? [...SOFTWARE_CATEGORIES, "Other"]
       : reqForm.requirementType === "Hardware"
         ? [...HARDWARE_CATEGORIES, "Other"]
         : [...HARDWARE_CATEGORIES, ...SOFTWARE_CATEGORIES, "Other"];
+  const modalCategories =
+    reqForm.category && !baseModalCategories.includes(reqForm.category)
+      ? [reqForm.category, ...baseModalCategories]
+      : baseModalCategories;
 
-  const statusTabs = isMentorOrAdmin
-    ? [
-        "All",
-        "Pending Verification",
-        "Open",
-        "Help Offered",
-        "Fulfilled",
-        "Mine",
-      ]
-    : ["All", "Open", "Help Offered", "Fulfilled", "Mine"];
+  const statusTabs = isMentor
+    ? ["All", "Pending Verification", "Open", "Given", "Mine"]
+    : canMarkGiven
+      ? ["All", "Pending Verification", "Open", "Given", ...(isAdmin ? ["Mine"] : [])]
+      : ["All", "Open", "Given", "Mine"];
 
   return (
     <div className="space-y-6 text-neutral-950 dark:text-white">
@@ -365,15 +545,15 @@ export default function RequirementHub() {
               Requirement Hub (Hardware &amp; Software)
             </h1>
             <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">
-              Ask for hardware boards, sensors, software licenses, APIs, datasets, or lab tools. Student requests require verification by any Faculty Mentor before appearing publicly to everyone.
+              Students/Team Leaders submit hardware or software requirements for Faculty Mentor verification; Mentors can also post verified requirements directly to Admin &amp; Director portals so they can mark them Given.
             </p>
           </div>
         </div>
 
-        {!isDirector && (
+        {canPostRequirement && (
           <button
             type="button"
-            onClick={() => setShowRequestModal(true)}
+            onClick={openRequestModal}
             className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-full bg-[#141A17] px-5 py-2.5 text-sm font-bold text-[#BEF264] shadow-xs transition hover:bg-[#1E6B4B] hover:text-white dark:border dark:border-[#2E4237] dark:bg-[#1B2822] dark:text-[#A3E635] dark:hover:border-[#A3E635] dark:hover:bg-[#A3E635] dark:hover:text-[#090D0B]"
           >
             <Plus size={16} />
@@ -385,8 +565,8 @@ export default function RequirementHub() {
       <ErrorAlert message={error} onDismiss={() => setError("")} />
       <SuccessAlert message={success} onDismiss={() => setSuccess("")} />
 
-      {/* Mentor Verification Queue Banner */}
-      {isMentorOrAdmin && pendingVerificationRequests.length > 0 && (
+      {/* Mentor Verification Queue Banner (Mentors only; Admin & Director see only Mentor-approved items) */}
+      {isMentor && pendingVerificationRequests.length > 0 && (
         <div className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50/60 p-5 dark:border-amber-800/50 dark:bg-amber-950/20">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -399,7 +579,7 @@ export default function RequirementHub() {
               </h2>
             </div>
             <span className="text-xs text-amber-800 dark:text-amber-300">
-              Student requests stay hidden from other teams until any Faculty Mentor verifies them.
+              Student requests stay hidden from Admin &amp; Director portals until verified by their Faculty Mentor.
             </span>
           </div>
 
@@ -454,6 +634,30 @@ export default function RequirementHub() {
                       <X size={13} />
                       <span>Reject</span>
                     </button>
+                    {canModifyCardItem(reqItem).canEdit && (
+                      <button
+                        type="button"
+                        disabled={busyReq}
+                        onClick={() => openEditModal(reqItem)}
+                        title="Edit requirement"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-black/15 bg-white px-2.5 py-2 text-xs font-bold text-neutral-800 transition hover:bg-neutral-50 disabled:opacity-50 dark:border-white/15 dark:bg-[#101014] dark:text-neutral-200"
+                      >
+                        <Pencil size={12} />
+                        <span>Edit</span>
+                      </button>
+                    )}
+                    {canModifyCardItem(reqItem).canDelete && (
+                      <button
+                        type="button"
+                        disabled={busyReq}
+                        onClick={() => handleDelete(reqItem)}
+                        title="Delete requirement"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-2.5 py-2 text-xs font-bold text-red-600 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+                      >
+                        <Trash2 size={12} />
+                        <span>Delete</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -535,7 +739,7 @@ export default function RequirementHub() {
           <LoaderCircle size={18} className="animate-spin" />
           <span>Loading Requirement Hub...</span>
         </div>
-      ) : requests.length === 0 ? (
+      ) : visibleRequests.length === 0 ? (
         <div className="rounded-2xl border border-black/12 bg-white p-8 dark:border-white/12 dark:bg-[#08080A]">
           <EmptyState
             icon={Boxes}
@@ -544,21 +748,32 @@ export default function RequirementHub() {
           />
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2">
-          {requests.map((reqItem) => {
+        <>
+          <div className="grid gap-4 md:grid-cols-2">
+          {visibleRequests.map((reqItem) => {
             const isMine =
+              Boolean(currentUserId && reqItem.requesterId) &&
               String(reqItem.requesterId) === String(currentUserId);
-            const canManage = isMine || isAdmin;
+            const { canEdit, canDelete } = canModifyCardItem(reqItem);
             const isVerified = reqItem.verificationStatus === "Verified";
             const isPendingVerify =
               reqItem.verificationStatus === "Pending Verification";
             const isRejectedVerify = reqItem.verificationStatus === "Rejected";
-            const canOffer =
-              !isDirector &&
-              !isMine &&
-              isVerified &&
-              reqItem.status !== "Fulfilled" &&
-              reqItem.status !== "Closed";
+            const isGiven =
+              reqItem.isGiven ||
+              reqItem.status === "Fulfilled" ||
+              reqItem.status === "Given";
+            const mentorNames = Array.isArray(reqItem.projectMentors) && reqItem.projectMentors.length > 0
+              ? reqItem.projectMentors.map((m) => m.name).filter(Boolean).join(", ")
+              : "";
+            const requesterRole = String(reqItem.requester?.role || "").toLowerCase();
+            const isMentorRequester =
+              requesterRole === "mentor" || requesterRole === "faculty";
+            const displayMentor =
+              mentorNames ||
+              (isMentorRequester ? reqItem.requester?.name : "") ||
+              reqItem.verifiedByName ||
+              "Unassigned";
 
             return (
               <div
@@ -610,20 +825,56 @@ export default function RequirementHub() {
                       </span>
                       <span
                         className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
-                          STATUS_STYLES[reqItem.status] || STATUS_STYLES.Open
+                          isGiven
+                            ? STATUS_STYLES.Fulfilled
+                            : STATUS_STYLES[reqItem.status] || STATUS_STYLES.Open
                         }`}
                       >
-                        {reqItem.status}
+                        {isGiven ? "Given" : reqItem.status}
                       </span>
                     </div>
                   </div>
+
+                  {/* Project / Team Leader / Mentor Context Strip */}
+                  {(reqItem.projectTitle ||
+                    reqItem.teamLeader ||
+                    mentorNames ||
+                    isMentorRequester ||
+                    reqItem.verifiedByName) && (
+                    <div className="grid gap-1.5 rounded-xl border border-black/10 bg-neutral-50/80 px-3 py-2 text-[11px] sm:grid-cols-3 dark:border-white/10 dark:bg-[#101014]">
+                      <div className="min-w-0">
+                        <span className="font-bold text-neutral-500 dark:text-neutral-400">
+                          Project:{" "}
+                        </span>
+                        <span className="font-semibold text-neutral-900 dark:text-white">
+                          {reqItem.projectTitle || (isMentorRequester ? "Faculty / General" : "—")}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <span className="font-bold text-neutral-500 dark:text-neutral-400">
+                          Team Leader:{" "}
+                        </span>
+                        <span className="font-semibold text-neutral-900 dark:text-white">
+                          {reqItem.teamLeader?.name || "—"}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <span className="font-bold text-neutral-500 dark:text-neutral-400">
+                          Mentor:{" "}
+                        </span>
+                        <span className="font-semibold text-neutral-900 dark:text-white">
+                          {displayMentor}
+                        </span>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Verification Status Strip */}
                   {isPendingVerify ? (
                     <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-300/70 bg-amber-50/70 px-3 py-2 text-[11px] font-semibold text-amber-800 dark:border-amber-800/50 dark:bg-amber-950/20 dark:text-amber-300">
                       <span className="inline-flex items-center gap-1.5">
                         <Clock size={12} />
-                        Pending Mentor Verification — hidden from other teams until a mentor verifies.
+                        Pending Mentor Verification
                       </span>
                     </div>
                   ) : isRejectedVerify ? (
@@ -633,7 +884,10 @@ export default function RequirementHub() {
                   ) : reqItem.verifiedByName ? (
                     <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1E6B4B] dark:text-[#A3E635]">
                       <ShieldCheck size={12} />
-                      <span>Verified by {reqItem.verifiedByName}</span>
+                      <span>
+                        Verified by {reqItem.verifiedByName}
+                        {reqItem.verifiedAt ? ` · ${formatLocalDateTime(reqItem.verifiedAt)}` : ""}
+                      </span>
                     </p>
                   ) : null}
 
@@ -644,10 +898,12 @@ export default function RequirementHub() {
                     {reqItem.neededBy && (
                       <span>Needed by: {formatLocalDate(reqItem.neededBy)}</span>
                     )}
-                    {reqItem.fulfilledByName && (
+                    {(isGiven || reqItem.fulfilledByName) && (
                       <span className="inline-flex items-center gap-1 font-bold text-[#1E6B4B] dark:text-[#A3E635]">
                         <CheckCircle2 size={12} />
-                        Helped by {reqItem.fulfilledByName}
+                        {reqItem.fulfilledByName
+                          ? `Given by ${reqItem.fulfilledByName}${reqItem.fulfilledByRole ? ` (${reqItem.fulfilledByRole})` : ""}${reqItem.fulfilledAt ? ` · ${formatLocalDateTime(reqItem.fulfilledAt)}` : ""}`
+                          : "Given"}
                       </span>
                     )}
                   </div>
@@ -657,99 +913,11 @@ export default function RequirementHub() {
                       {reqItem.description}
                     </p>
                   )}
-
-                  {/* Community Help Offers */}
-                  {Array.isArray(reqItem.offers) &&
-                    reqItem.offers.length > 0 && (
-                      <div className="space-y-2 border-t border-black/10 pt-3 dark:border-white/10">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                          Help Offers ({reqItem.offers.length})
-                        </p>
-                        {reqItem.offers.map((offer) => (
-                          <div
-                            key={offer.id}
-                            className="rounded-xl border border-black/8 bg-neutral-50 p-2.5 text-xs dark:border-white/10 dark:bg-[#101014]"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-bold text-neutral-950 dark:text-white">
-                                {offer.helper?.name || "Member"} ·{" "}
-                                <span className="text-[#1E6B4B] dark:text-[#A3E635]">
-                                  {offer.offerType}
-                                </span>
-                              </span>
-                              <span className="rounded-md border border-black/10 bg-white px-2 py-0.5 text-[10px] font-bold dark:border-white/15 dark:bg-[#08080A]">
-                                {offer.status}
-                              </span>
-                            </div>
-                            <p className="mt-1 text-[11px] text-neutral-700 dark:text-neutral-300">
-                              {offer.message}
-                            </p>
-                            {offer.contactInfo && (
-                              <p className="mt-0.5 text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
-                                Contact: {offer.contactInfo}
-                              </p>
-                            )}
-                            {canManage &&
-                              !isDirector &&
-                              offer.status === "Pending" && (
-                                <div className="mt-2 flex flex-wrap gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={busyActionId === offer.id}
-                                    onClick={() =>
-                                      handleRespondOffer(
-                                        reqItem.id,
-                                        offer.id,
-                                        "accept",
-                                      )
-                                    }
-                                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#1E6B4B] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#155038] disabled:opacity-50"
-                                  >
-                                    <Check size={11} />
-                                    <span>Accept Help</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busyActionId === offer.id}
-                                    onClick={() =>
-                                      handleRespondOffer(
-                                        reqItem.id,
-                                        offer.id,
-                                        "decline",
-                                      )
-                                    }
-                                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-black/15 bg-white px-2.5 py-1 text-[11px] font-bold text-neutral-700 hover:bg-neutral-100 disabled:opacity-50 dark:border-white/15 dark:bg-[#08080A] dark:text-neutral-300"
-                                  >
-                                    <X size={11} />
-                                    <span>Decline</span>
-                                  </button>
-                                </div>
-                              )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
                 </div>
 
                 {/* Actions Row */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/10 pt-3 dark:border-white/10">
-                  {canOffer ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOfferTarget(reqItem);
-                        setOfferForm({
-                          offerType: "Lend",
-                          message: "",
-                          contactInfo: currentUser?.email || "",
-                        });
-                      }}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#141A17] px-3.5 py-2 text-xs font-bold text-[#BEF264] transition hover:bg-[#1E6B4B] hover:text-white dark:bg-[#A3E635] dark:text-[#090D0B] dark:hover:bg-[#84CC16]"
-                    >
-                      <HandHelping size={14} />
-                      <span>I Can Help</span>
-                    </button>
-                  ) : isMentorOrAdmin && isPendingVerify ? (
+                  {isMentor && isPendingVerify ? (
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -774,70 +942,113 @@ export default function RequirementHub() {
                         <span>Reject</span>
                       </button>
                     </div>
-                  ) : (
-                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                      {isMine ? "Your request" : reqItem.status}
-                    </span>
-                  )}
-
-                  {canManage && !isDirector && (
-                    <div className="flex items-center gap-1.5">
-                      {isVerified && reqItem.status !== "Fulfilled" && (
+                  ) : canMarkGiven && isVerified ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!isGiven ? (
                         <button
                           type="button"
                           disabled={busyActionId === reqItem.id}
-                          onClick={() =>
-                            handleUpdateStatus(reqItem.id, "Fulfilled")
-                          }
-                          className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-[11px]`}
+                          onClick={() => handleMarkGiven(reqItem.id, true)}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#1E6B4B] px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#155038] disabled:opacity-50"
                         >
-                          <CheckCircle2 size={12} />
-                          <span>Mark Fulfilled</span>
+                          <CheckCircle2 size={14} />
+                          <span>{busyActionId === reqItem.id ? "Saving..." : "Mark Given"}</span>
                         </button>
-                      )}
-                      {isVerified && reqItem.status === "Fulfilled" && (
+                      ) : (
                         <button
                           type="button"
                           disabled={busyActionId === reqItem.id}
-                          onClick={() => handleUpdateStatus(reqItem.id, "Open")}
+                          onClick={() => handleMarkGiven(reqItem.id, false)}
                           className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-[11px]`}
                         >
                           <span>Reopen</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        disabled={busyActionId === reqItem.id}
-                        onClick={() => handleDelete(reqItem.id)}
-                        title="Delete requirement"
-                        className="cursor-pointer rounded-xl border border-red-200 bg-red-50 p-1.5 text-red-600 hover:bg-red-100 disabled:opacity-50 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                      {isMine ? "Your request" : isGiven ? "Given" : reqItem.status}
+                    </span>
+                  )}
+
+                  {(canEdit || canDelete) && (
+                    <div className="flex items-center gap-1.5">
+                      {canEdit && (
+                        <button
+                          type="button"
+                          disabled={busyActionId === reqItem.id}
+                          onClick={() => openEditModal(reqItem)}
+                          title="Edit requirement"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-black/15 bg-white px-2.5 py-1.5 text-xs font-bold text-neutral-800 transition hover:border-black/35 hover:bg-neutral-50 disabled:opacity-50 dark:border-white/15 dark:bg-[#101014] dark:text-neutral-200 dark:hover:border-white/35 dark:hover:bg-[#18181D]"
+                        >
+                          <Pencil size={12} />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          disabled={busyActionId === reqItem.id}
+                          onClick={() => handleDelete(reqItem)}
+                          title="Delete requirement"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-600 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+                        >
+                          <Trash2 size={12} />
+                          <span>Delete</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
               </div>
             );
           })}
-        </div>
+          </div>
+          {hasMore && (
+            <div className="flex items-center justify-center pt-2">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => {
+                  setLoadingMore(true);
+                  loadData({ append: true, offset: requests.length });
+                }}
+                className={`${portalSecondaryBtnClass} cursor-pointer rounded-full px-5 py-2 text-xs`}
+              >
+                {loadingMore ? "Loading..." : `Load more (${requests.length} of ${totalCount})`}
+              </button>
+            </div>
+          )}
+        </>
       )}
 
-      {/* Request Requirement Modal */}
+      {/* Request / Edit Requirement Modal */}
       <Modal
         open={showRequestModal}
-        onClose={() => !submittingReq && setShowRequestModal(false)}
-        title="Post Project Requirement"
+        onClose={() => {
+          if (!submittingReq) {
+            setShowRequestModal(false);
+            setEditingRequest(null);
+          }
+        }}
+        title={editingRequest ? "Edit Requirement" : "Post Project Requirement"}
         description={
-          isMentorOrAdmin
-            ? "Request hardware, software, APIs, licenses, or resources."
-            : "Request any hardware, software, API, dataset, or resource. A Faculty Mentor will verify your request before it is shared publicly."
+          editingRequest
+            ? "Update your requirement title, category, type, quantity, urgency, or specifications."
+            : isMentor
+              ? "Post a requirement directly to Admin & Director portals (automatically marked Verified), optionally linked to one of your mentored projects."
+              : isAdmin
+                ? "Request hardware, software, APIs, licenses, or resources."
+                : "Request any hardware, software, API, dataset, or resource. Your Faculty Mentor will verify your request before forwarding it to Admin & Director portals."
         }
         footer={
           <>
             <button
               type="button"
-              onClick={() => setShowRequestModal(false)}
+              onClick={() => {
+                setShowRequestModal(false);
+                setEditingRequest(null);
+              }}
               disabled={submittingReq}
               className={`${portalSecondaryBtnClass} rounded-xl`}
             >
@@ -846,10 +1057,22 @@ export default function RequirementHub() {
             <button
               type="submit"
               form="request-requirement-form"
-              disabled={submittingReq || !reqForm.title.trim()}
+              disabled={
+                submittingReq ||
+                !reqForm.title.trim() ||
+                (!editingRequest &&
+                  isStudent &&
+                  (!reqForm.projectId || selectedProjectMissingMentor))
+              }
               className={`${portalPrimaryBtnClass} rounded-xl`}
             >
-              {submittingReq ? "Submitting..." : "Submit Requirement"}
+              {submittingReq
+                ? editingRequest
+                  ? "Saving..."
+                  : "Submitting..."
+                : editingRequest
+                  ? "Save Changes"
+                  : "Submit Requirement"}
             </button>
           </>
         }
@@ -859,6 +1082,7 @@ export default function RequirementHub() {
           onSubmit={handleCreateRequest}
           className="space-y-4"
         >
+          <ErrorAlert message={modalError} onDismiss={() => setModalError("")} />
           <div>
             <label className="mb-1 block text-xs font-bold text-[var(--text-secondary)]">
               Requirement Title / Item *
@@ -962,22 +1186,42 @@ export default function RequirementHub() {
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-bold text-[var(--text-secondary)]">
-                Project (optional)
+                {isStudent ? "Team Project *" : "Project (optional)"}
               </label>
               <select
+                required={isStudent}
                 value={reqForm.projectId}
-                onChange={(e) =>
-                  setReqForm((prev) => ({ ...prev, projectId: e.target.value }))
-                }
+                onChange={(e) => {
+                  setModalError("");
+                  setReqForm((prev) => ({ ...prev, projectId: e.target.value }));
+                }}
                 className={`${portalInputClass} rounded-xl`}
               >
-                <option value="">General / Not linked to project</option>
-                {projects.map((p) => (
+                {!isStudent && (
+                  <option value="">General / Not linked to project</option>
+                )}
+                {isStudent && modalProjects.length === 0 && (
+                  <option value="">No led projects found</option>
+                )}
+                {editingRequest?.projectId &&
+                  !modalProjects.some(
+                    (p) => String(p.id || p._id) === String(editingRequest.projectId),
+                  ) && (
+                    <option value={String(editingRequest.projectId)}>
+                      {editingRequest.projectTitle || `Project #${editingRequest.projectId}`}
+                    </option>
+                  )}
+                {modalProjects.map((p) => (
                   <option key={p.id || p._id} value={p.id || p._id}>
                     {p.title || p.name}
                   </option>
                 ))}
               </select>
+              {selectedProjectMissingMentor && (
+                <p className="mt-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-300">
+                  Atleast 1 mentor needed in your project
+                </p>
+              )}
             </div>
             <div>
               <label className="mb-1 block text-xs font-bold text-[var(--text-secondary)]">
@@ -1012,93 +1256,20 @@ export default function RequirementHub() {
         </form>
       </Modal>
 
-      {/* Offer Help Modal */}
-      <Modal
-        open={Boolean(offerTarget)}
-        onClose={() => !submittingOffer && setOfferTarget(null)}
-        title={`Offer Help: ${offerTarget?.title || ""}`}
-        description={`Send an offer to ${offerTarget?.requester?.name || "the requester"} letting them know how you can help.`}
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setOfferTarget(null)}
-              disabled={submittingOffer}
-              className={`${portalSecondaryBtnClass} rounded-xl`}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              form="offer-requirement-help-form"
-              disabled={submittingOffer || !offerForm.message.trim()}
-              className={`${portalPrimaryBtnClass} rounded-xl`}
-            >
-              {submittingOffer ? "Sending..." : "Send Help Offer"}
-            </button>
-          </>
+      <ConfirmDialog
+        open={Boolean(confirmDeleteItem)}
+        onClose={() => !busyActionId && setConfirmDeleteItem(null)}
+        onConfirm={executeDelete}
+        busy={Boolean(busyActionId)}
+        tone="danger"
+        title="Delete Requirement"
+        confirmLabel="Delete"
+        message={
+          confirmDeleteItem?.title
+            ? `Delete "${confirmDeleteItem.title}" from Requirement Hub? This action cannot be undone.`
+            : "Delete this requirement from Requirement Hub?"
         }
-      >
-        <form
-          id="offer-requirement-help-form"
-          onSubmit={handleOfferHelp}
-          className="space-y-4"
-        >
-          <div>
-            <label className="mb-1 block text-xs font-bold text-[var(--text-secondary)]">
-              How Can You Help?
-            </label>
-            <select
-              value={offerForm.offerType}
-              onChange={(e) =>
-                setOfferForm((prev) => ({ ...prev, offerType: e.target.value }))
-              }
-              className={`${portalInputClass} rounded-xl`}
-            >
-              <option value="Lend">Lend / Grant Access</option>
-              <option value="Share">Share License / Lab Gear</option>
-              <option value="Donate">Provide / Spare Available</option>
-              <option value="Guidance">Alternative / Setup Guidance</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-bold text-[var(--text-secondary)]">
-              Message to Requester *
-            </label>
-            <textarea
-              rows={3}
-              required
-              maxLength={1500}
-              value={offerForm.message}
-              onChange={(e) =>
-                setOfferForm((prev) => ({ ...prev, message: e.target.value }))
-              }
-              placeholder="Explain how you can assist or share this hardware/software resource..."
-              className={`${portalInputClass} rounded-xl`}
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-bold text-[var(--text-secondary)]">
-              Contact Info (Phone / Email / Room)
-            </label>
-            <input
-              type="text"
-              maxLength={200}
-              value={offerForm.contactInfo}
-              onChange={(e) =>
-                setOfferForm((prev) => ({
-                  ...prev,
-                  contactInfo: e.target.value,
-                }))
-              }
-              placeholder="Phone or Lab room number"
-              className={`${portalInputClass} rounded-xl`}
-            />
-          </div>
-        </form>
-      </Modal>
+      />
     </div>
   );
 }

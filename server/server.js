@@ -53,7 +53,7 @@ import { getAdminStudents, getAdminStudentById } from "./controllers/admin.contr
 import { getMentorStudents, getMentorStudentById } from "./controllers/mentor.controller.js";
 import { getCrossProjectMeetings, getCrossProjectWeeklyUpdates } from "./controllers/collaboration.controller.js";
 import protect, { authorize } from "./middleware/auth.middleware.js";
-import { isDirector, blockDirectorMutations } from "./middleware/directorGuard.js";
+import { isDirector, blockDirector, blockDirectorMutations } from "./middleware/directorGuard.js";
 import { parsePositiveInt } from "./utils/formatters.js";
 import { isUserProjectMentor } from "./utils/projectMentors.js";
 
@@ -281,8 +281,8 @@ app.use("/api/leaderboard", leaderboardRoutes);
 app.use("/api/requirements", hardwareRoutes);
 app.use("/api/hardware", hardwareRoutes);
 
-// Cross-project Meetings & Weekly Updates feeds (All roles, strictly scoped inside controllers)
-app.get("/api/meetings", protect, getCrossProjectMeetings);
+// Cross-project Meetings & Weekly Updates feeds (Director blocked from meetings; strictly scoped inside controllers)
+app.get("/api/meetings", protect, blockDirector("Director operates in executive view-only mode and does not access meetings."), getCrossProjectMeetings);
 app.get("/api/weekly-updates", protect, getCrossProjectWeeklyUpdates);
 
 // Direct /api/students and /api/student dispatcher based strictly on privileged role
@@ -398,7 +398,7 @@ io.on("connection", (socket) => {
     const getCachedProject = (projectId) =>
         projectAccessCache.getOrSet(`proj:${projectId}`, async () => {
             const projCheck = await pool.query(
-                "SELECT id, owner_id, mentor_id FROM projects WHERE id = $1",
+                "SELECT id, owner_id FROM projects WHERE id = $1",
                 [projectId]
             );
             return projCheck.rows[0] || null;
@@ -462,9 +462,7 @@ io.on("connection", (socket) => {
             }
 
             const isOwner = Number(project.owner_id) === Number(userId);
-            const isAssignedMentor =
-                Number(project.mentor_id) === Number(userId) ||
-                (await getCachedProjectMentor(projectId, userId));
+            const isAssignedMentor = await getCachedProjectMentor(projectId, userId);
 
             if (channel === "unofficial") {
                 if (!isOwner && !(await getCachedMembership(projectId, userId))) {
@@ -574,9 +572,7 @@ io.on("connection", (socket) => {
             }
 
             const isOwner = Number(project.owner_id) === Number(userId);
-            const isAssignedMentor =
-                Number(project.mentor_id) === Number(userId) ||
-                (await getCachedProjectMentor(projectId, userId));
+            const isAssignedMentor = await getCachedProjectMentor(projectId, userId);
 
             if (channel === "unofficial") {
                 if (!isOwner && !(await getCachedMembership(projectId, userId))) {

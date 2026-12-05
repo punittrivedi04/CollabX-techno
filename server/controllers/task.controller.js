@@ -2,7 +2,10 @@ import pool, { ensureCollaborationTables } from "../config/db.js";
 import { formatTask, parsePositiveInt, pickAllowedFields, isPresentHttpUrl } from "../utils/formatters.js";
 import { readCache, invalidateAllCaches } from "../utils/microCache.js";
 import { isDirector } from "../middleware/directorGuard.js";
-import { isUserProjectMentor } from "../utils/projectMentors.js";
+import { getEffectiveRole } from "../middleware/auth.middleware.js";
+import { getProjectMentorIds, isUserProjectMentor } from "../utils/projectMentors.js";
+import logActivity from "../utils/activityLogger.js";
+import { createNotification, notifyUsers } from "../utils/notifications.js";
 
 const VALID_STATUSES = ["Todo", "In Progress", "In Review", "Completed"];
 const VALID_PRIORITIES = ["Low", "Medium", "High"];
@@ -64,8 +67,8 @@ export const syncLeaderboardOnTaskChange = async (projectId, io) => {
 const hasTaskAccess = async (task, user) => {
     if (!task || !user) return false;
     const userId = Number(user.id);
-    const role = String(user.role || "").toLowerCase();
-    const isAdmin = role === "admin" || role === "coordinator";
+    const role = getEffectiveRole(user);
+    const isAdmin = role === "admin";
     if (isAdmin) return true;
 
     if (role === "director" || isDirector(user)) return false;
@@ -75,20 +78,18 @@ const hasTaskAccess = async (task, user) => {
 
     // Check project owner and mentor
     let ownerId = task.project_owner_id !== undefined ? Number(task.project_owner_id) : null;
-    let mentorId = task.project_mentor_id !== undefined ? Number(task.project_mentor_id) : null;
 
-    if (ownerId === null && mentorId === null) {
+    if (ownerId === null) {
         const projRes = await pool.query(
-            "SELECT owner_id, mentor_id FROM projects WHERE id = $1",
+            "SELECT owner_id FROM projects WHERE id = $1",
             [projectId]
         );
         if (projRes.rows.length > 0) {
             ownerId = Number(projRes.rows[0].owner_id);
-            mentorId = Number(projRes.rows[0].mentor_id);
         }
     }
 
-    if (ownerId === userId || mentorId === userId || (await isUserProjectMentor(projectId, userId))) {
+    if (ownerId === userId || (await isUserProjectMentor(projectId, userId))) {
         return true;
     }
 
@@ -215,7 +216,7 @@ export const createTask = async (req, res, next) => {
 
         // Check project access
         const projRes = await pool.query(
-            "SELECT id, title, owner_id, mentor_id, status FROM projects WHERE id = $1",
+            "SELECT id, title, owner_id, status FROM projects WHERE id = $1",
             [projId]
         );
         if (projRes.rows.length === 0) {
@@ -233,9 +234,7 @@ export const createTask = async (req, res, next) => {
             });
         }
         const isOwner = Number(project.owner_id) === Number(userId);
-        const isMentor =
-            Number(project.mentor_id) === Number(userId) ||
-            (await isUserProjectMentor(projId, userId));
+        const isMentor = await isUserProjectMentor(projId, userId);
 
         if (!isAdmin && !isOwner && !isMentor) {
             const memberCheck = await pool.query(
@@ -255,11 +254,11 @@ export const createTask = async (req, res, next) => {
                 `SELECT u.id FROM users u
                  WHERE u.id = $1 AND u.is_active = TRUE
                    AND (
-                       $1 = $2 OR $1 = $3 OR
-                       EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = $4 AND pmn.user_id = $1) OR
-                       EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = $4 AND pm.user_id = $1)
+                       $1 = $2 OR
+                       EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = $3 AND pmn.user_id = $1) OR
+                       EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = $3 AND pm.user_id = $1)
                    );`,
-                [assigneeId, project.owner_id, project.mentor_id, projId]
+                [assigneeId, project.owner_id, projId]
             );
             if (assigneeCheck.rows.length === 0) {
                 return res.status(400).json({
@@ -314,8 +313,36 @@ export const createTask = async (req, res, next) => {
         ]);
 
         const task = insertRes.rows[0];
+        const io = req.app?.get("io");
+
+        await logActivity({
+            projectId: projId,
+            userId,
+            action: assigneeId ? "TASK_ASSIGNED" : "TASK_CREATED",
+            description: `${req.user.name} created task "${task.title}" in "${project.title}"`,
+            entityType: "Task",
+            entityId: task.id,
+            metadata: { assignedTo: assigneeId, status: taskStatus, priority: taskPriority },
+        });
+
+        if (assigneeId && Number(assigneeId) !== Number(userId)) {
+            await createNotification({
+                userId: assigneeId,
+                title: "New Task Assigned",
+                message: `${req.user.name} assigned you "${task.title}" in project "${project.title}".`,
+                type: "task_assigned",
+                link: "/tasks",
+                projectId: projId,
+                io,
+            });
+        }
+
+        if (io) {
+            io.to(`project_${projId}_official`).emit("collabx_tasks_updated", { projectId: projId, taskId: task.id, action: "created" });
+        }
+
         invalidateAllCaches();
-        await syncLeaderboardOnTaskChange(projId, req.app.get("io"));
+        await syncLeaderboardOnTaskChange(projId, io);
 
         // Fetch user info for response
         let assigneeObj = null;
@@ -367,7 +394,6 @@ export const getTasks = async (req, res, next) => {
                     `SELECT 1 FROM projects p
                      WHERE p.id = $1 AND (
                          p.owner_id = $2 OR
-                         p.mentor_id = $2 OR
                          EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $2) OR
                          EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $2)
                      );`,
@@ -387,7 +413,7 @@ export const getTasks = async (req, res, next) => {
 
         const formattedTasks = await readCache.getOrSet(cacheKey, async () => {
             let query = `
-                SELECT t.*, p.title as project_title, p.owner_id as project_owner_id, p.mentor_id as project_mentor_id,
+                SELECT t.*, p.title as project_title, p.owner_id as project_owner_id,
                        u_assignee.name as assignee_name, u_assignee.email as assignee_email,
                        u_creator.name as creator_name, u_creator.email as creator_email
                 FROM tasks t
@@ -397,7 +423,6 @@ export const getTasks = async (req, res, next) => {
                 WHERE (
                     $1::boolean = TRUE OR
                     p.owner_id = $2 OR
-                    p.mentor_id = $2 OR
                     p.id IN (SELECT project_id FROM project_mentors WHERE user_id = $2) OR
                     p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
                 )
@@ -447,7 +472,7 @@ export const getTaskById = async (req, res, next) => {
         }
 
         const { rows } = await pool.query(`
-            SELECT t.*, p.title as project_title, p.owner_id as project_owner_id, p.mentor_id as project_mentor_id,
+            SELECT t.*, p.title as project_title, p.owner_id as project_owner_id,
                    u_assignee.name as assignee_name, u_assignee.email as assignee_email,
                    u_creator.name as creator_name, u_creator.email as creator_email
             FROM tasks t
@@ -494,7 +519,7 @@ export const updateTask = async (req, res, next) => {
         }
 
         const { rows: taskRows } = await pool.query(`
-            SELECT t.*, p.owner_id as project_owner_id, p.mentor_id as project_mentor_id
+            SELECT t.*, p.owner_id as project_owner_id
             FROM tasks t
             LEFT JOIN projects p ON t.project_id = p.id
             WHERE t.id = $1;
@@ -535,23 +560,21 @@ export const updateTask = async (req, res, next) => {
 
         // Leader / Mentor / Admin authorization for editing task details
         const userId = Number(req.user.id);
-        const role = String(req.user.role || "").toLowerCase();
+        const role = getEffectiveRole(req.user);
         if (role === "director" || isDirector(req.user)) {
             return res.status(403).json({
                 success: false,
                 message: "Director operates in read-only executive mode. Task modifications are not permitted.",
             });
         }
-        const isAdmin = role === "admin" || role === "coordinator";
+        const isAdmin = role === "admin";
         const isOwner = Number(existingTask.project_owner_id) === userId;
-        const isMentor =
-            Number(existingTask.project_mentor_id) === userId ||
-            (await isUserProjectMentor(existingTask.project_id, userId));
+        const isMentor = await isUserProjectMentor(existingTask.project_id, userId);
 
         let isLeader = isOwner;
         if (!isLeader && !isAdmin && !isMentor) {
             const leaderCheck = await pool.query(
-                "SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2 AND LOWER(role) = 'leader';",
+                "SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2 AND LOWER(TRIM(COALESCE(role, ''))) IN ('leader', 'lead', 'team leader', 'team_leader');",
                 [existingTask.project_id, userId]
             );
             isLeader = leaderCheck.rows.length > 0;
@@ -621,11 +644,11 @@ export const updateTask = async (req, res, next) => {
                     `SELECT u.id FROM users u
                      WHERE u.id = $1 AND u.is_active = TRUE
                        AND (
-                           $1 = $2 OR $1 = $3 OR
-                           EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = $4 AND pmn.user_id = $1) OR
-                           EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = $4 AND pm.user_id = $1)
+                           $1 = $2 OR
+                           EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = $3 AND pmn.user_id = $1) OR
+                           EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = $3 AND pm.user_id = $1)
                        );`,
-                    [parsedAssignee, existingTask.project_owner_id, existingTask.project_mentor_id, existingTask.project_id]
+                    [parsedAssignee, existingTask.project_owner_id, existingTask.project_id]
                 );
                 if (assigneeCheck.rows.length === 0) {
                     return res.status(400).json({
@@ -679,19 +702,75 @@ export const updateTask = async (req, res, next) => {
         ]);
 
         const updated = updateRes.rows[0];
-        invalidateAllCaches();
-        await syncLeaderboardOnTaskChange(updated.project_id, req.app.get("io"));
+        const io = req.app?.get("io");
 
-        // Fetch join info
-        const joinRes = await pool.query(`
-            SELECT p.title as project_title,
-                   u_assignee.name as assignee_name, u_assignee.email as assignee_email
-            FROM projects p
-            LEFT JOIN users u_assignee ON u_assignee.id = $2
-            WHERE p.id = $1;
-        `, [updated.project_id, updated.assigned_to]);
+        // Fetch join info & mentor audience for notifications and response
+        const [joinRes, mentorIds] = await Promise.all([
+            pool.query(`
+                SELECT p.title as project_title, p.owner_id as project_owner_id,
+                       u_assignee.name as assignee_name, u_assignee.email as assignee_email
+                FROM projects p
+                LEFT JOIN users u_assignee ON u_assignee.id = $2
+                WHERE p.id = $1;
+            `, [updated.project_id, updated.assigned_to]),
+            getProjectMentorIds(updated.project_id),
+        ]);
 
         const extra = joinRes.rows[0] || {};
+        const projTitle = extra.project_title || `Project #${updated.project_id}`;
+        const statusChanged = newStatus !== existingTask.status;
+        const assigneeChanged = newAssignedTo && Number(newAssignedTo) !== Number(existingTask.assigned_to);
+        const justCompleted = statusChanged && newStatus === "Completed";
+
+        await logActivity({
+            projectId: updated.project_id,
+            userId,
+            action: justCompleted ? "TASK_COMPLETED" : "TASK_UPDATED",
+            description: justCompleted
+                ? `${req.user.name} completed task "${updated.title}" in "${projTitle}"`
+                : `${req.user.name} updated task "${updated.title}" (${newStatus}) in "${projTitle}"`,
+            entityType: "Task",
+            entityId: taskId,
+            metadata: { previousStatus: existingTask.status, newStatus, assignedTo: updated.assigned_to },
+        });
+
+        if (assigneeChanged && Number(newAssignedTo) !== Number(userId)) {
+            await createNotification({
+                userId: newAssignedTo,
+                title: "Task Assigned to You",
+                message: `${req.user.name} assigned "${updated.title}" to you in "${projTitle}".`,
+                type: "task_assigned",
+                link: "/tasks",
+                projectId: updated.project_id,
+                io,
+            });
+        }
+
+        if (statusChanged) {
+            const audienceIds = [
+                extra.project_owner_id,
+                updated.assigned_to,
+                ...(justCompleted || newStatus === "In Review" ? mentorIds : []),
+            ].filter((id) => !assigneeChanged || Number(id) !== Number(newAssignedTo));
+            await notifyUsers({
+                userIds: audienceIds,
+                title: justCompleted ? "Task Completed" : "Task Status Updated",
+                message: `${req.user.name} marked "${updated.title}" as ${newStatus} in "${projTitle}".`,
+                type: "task_updated",
+                link: "/tasks",
+                projectId: updated.project_id,
+                excludeUserId: userId,
+                io,
+            });
+        }
+
+        if (io) {
+            io.to(`project_${updated.project_id}_official`).emit("collabx_tasks_updated", { projectId: updated.project_id, taskId, action: "updated" });
+        }
+
+        invalidateAllCaches();
+        await syncLeaderboardOnTaskChange(updated.project_id, io);
+
         const populated = { ...updated, ...extra };
 
         return res.status(200).json({
@@ -716,7 +795,7 @@ export const deleteTask = async (req, res, next) => {
         }
 
         const { rows } = await pool.query(`
-            SELECT t.*, p.owner_id as project_owner_id, p.mentor_id as project_mentor_id
+            SELECT t.*, p.owner_id as project_owner_id
             FROM tasks t
             LEFT JOIN projects p ON t.project_id = p.id
             WHERE t.id = $1;
@@ -739,23 +818,21 @@ export const deleteTask = async (req, res, next) => {
         }
 
         const userId = Number(req.user.id);
-        const role = String(req.user.role || "").toLowerCase();
+        const role = getEffectiveRole(req.user);
         if (role === "director" || isDirector(req.user)) {
             return res.status(403).json({
                 success: false,
                 message: "Director operates in read-only executive mode. Task deletions are not permitted.",
             });
         }
-        const isAdmin = role === "admin" || role === "coordinator";
+        const isAdmin = role === "admin";
         const isOwner = Number(existingTask.project_owner_id) === userId;
-        const isMentor =
-            Number(existingTask.project_mentor_id) === userId ||
-            (await isUserProjectMentor(existingTask.project_id, userId));
+        const isMentor = await isUserProjectMentor(existingTask.project_id, userId);
 
         let isLeader = isOwner;
         if (!isLeader && !isAdmin && !isMentor) {
             const leaderCheck = await pool.query(
-                "SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2 AND LOWER(role) = 'leader';",
+                "SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2 AND LOWER(TRIM(COALESCE(role, ''))) IN ('leader', 'lead', 'team leader', 'team_leader');",
                 [existingTask.project_id, userId]
             );
             isLeader = leaderCheck.rows.length > 0;
@@ -770,8 +847,22 @@ export const deleteTask = async (req, res, next) => {
 
         const affectedProjectId = existingTask.project_id;
         await pool.query("DELETE FROM tasks WHERE id = $1", [taskId]);
+
+        await logActivity({
+            projectId: affectedProjectId,
+            userId,
+            action: "TASK_DELETED",
+            description: `${req.user.name} deleted task "${existingTask.title}"`,
+            entityType: "Task",
+            entityId: taskId,
+        });
+
+        const io = req.app?.get("io");
+        if (io && affectedProjectId) {
+            io.to(`project_${affectedProjectId}_official`).emit("collabx_tasks_updated", { projectId: affectedProjectId, taskId, action: "deleted" });
+        }
         invalidateAllCaches();
-        await syncLeaderboardOnTaskChange(affectedProjectId, req.app.get("io"));
+        await syncLeaderboardOnTaskChange(affectedProjectId, io);
 
         return res.status(200).json({
             success: true,

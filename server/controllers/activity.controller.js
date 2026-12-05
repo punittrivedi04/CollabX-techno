@@ -2,43 +2,8 @@ import pool from "../config/db.js";
 import { escapeLikePattern, parsePositiveInt } from "../utils/formatters.js";
 import { isDirector } from "../middleware/directorGuard.js";
 import { getEffectiveRole } from "../middleware/auth.middleware.js";
-import { NON_AUTH_ACTIVITY_PREDICATE } from "../utils/activityLogger.js";
+import { formatActivityRow, NON_AUTH_ACTIVITY_PREDICATE } from "../utils/activityLogger.js";
 import { isUserProjectMentor } from "../utils/projectMentors.js";
-
-const formatActivityRow = (a) => ({
-    id: a.id,
-    _id: a.id,
-    project: a.project_id
-        ? {
-              id: a.project_id,
-              _id: a.project_id,
-              name: a.project_title || `Project #${a.project_id}`,
-              title: a.project_title || `Project #${a.project_id}`,
-          }
-        : null,
-    projectId: a.project_id || null,
-    projectTitle: a.project_title || null,
-    user: a.user_id
-        ? {
-              id: a.user_id,
-              _id: a.user_id,
-              name: a.user_name || a.metadata?.name || "User",
-              email: a.user_email || a.metadata?.email || "",
-              role: a.user_role || a.metadata?.role || "student",
-          }
-        : null,
-    action: a.action,
-    description: a.description,
-    entityType: a.entity_type,
-    entityId: a.entity_id,
-    email: a.metadata?.email || a.user_email || null,
-    ip: a.metadata?.ip || null,
-    userAgent: a.metadata?.userAgent || null,
-    reason: a.metadata?.reason || null,
-    timestampIST: a.metadata?.timestampIST || null,
-    metadata: a.metadata || {},
-    createdAt: a.created_at,
-});
 
 // GET ALL AUTHORIZED ACTIVITIES / LOGS
 export const getAllActivities = async (req, res) => {
@@ -87,7 +52,7 @@ export const getAllActivities = async (req, res) => {
                 a.user_id = $${idx}
                 OR a.project_id IN (
                     SELECT p.id FROM projects p
-                    WHERE (p.mentor_id = $${idx} OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $${idx}))
+                    WHERE EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $${idx})
                       AND (p.status IS NULL OR LOWER(TRIM(p.status)) != 'archived')
                 )
             )`);
@@ -184,7 +149,7 @@ export const getAllActivities = async (req, res) => {
             },
         });
     } catch (error) {
-        console.error("Get All Activities Error:", error);
+        console.error("Get All Activities Error:", error?.message || error);
         return res.status(500).json({
             success: false,
             message: "Unable to fetch activity logs",
@@ -209,7 +174,7 @@ export const getProjectActivities = async (req, res) => {
 
         // Verify project exists
         const projRes = await pool.query(
-            "SELECT id, title, owner_id, mentor_id FROM projects WHERE id = $1",
+            "SELECT id, title, owner_id FROM projects WHERE id = $1",
             [projectId]
         );
 
@@ -222,9 +187,7 @@ export const getProjectActivities = async (req, res) => {
 
         const project = projRes.rows[0];
         const isOwner = Number(project.owner_id) === Number(userId);
-        const isMentor =
-            Number(project.mentor_id) === Number(userId) ||
-            (await isUserProjectMentor(projectId, userId));
+        const isMentor = await isUserProjectMentor(projectId, userId);
 
         // Verify user access
         if (!isAdmin && !isOwner && !isMentor) {
@@ -292,7 +255,7 @@ export const getProjectActivities = async (req, res) => {
             },
         });
     } catch (error) {
-        console.error("Activity Controller Error:", error);
+        console.error("Activity Controller Error:", error?.message || error);
         return res.status(500).json({
             success: false,
             message: "Unable to fetch project activities",
@@ -391,7 +354,7 @@ export const getAuthAuditLogs = async (req, res) => {
             },
         });
     } catch (error) {
-        console.error("Get Auth Audit Logs Error:", error);
+        console.error("Get Auth Audit Logs Error:", error?.message || error);
         return res.status(500).json({
             success: false,
             message: "Unable to fetch authentication audit logs",

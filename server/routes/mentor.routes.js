@@ -7,6 +7,8 @@ import {
     getMentorStudentById,
     getMentorTeams,
     getMentorTeamById,
+    leaveMentorProject,
+    removeMentorTeamMember,
     switchTeamLeader,
     inviteMentorTeamStudent,
     addMentorToProject,
@@ -38,6 +40,8 @@ router.get("/students/:id", getMentorStudentById);
 // Assigned Teams & Team Leader management
 router.get("/teams", getMentorTeams);
 router.get("/teams/:projectId", getMentorTeamById);
+router.post("/teams/:projectId/leave", leaveMentorProject);
+router.delete("/teams/:projectId/members/:memberId", removeMentorTeamMember);
 router.patch("/teams/:projectId/leader", switchTeamLeader);
 router.post("/teams/:projectId/invitations", inviteMentorTeamStudent);
 router.post("/teams/:projectId/mentors", addMentorToProject);

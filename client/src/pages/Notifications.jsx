@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Bell,
   Check,
@@ -13,8 +14,11 @@ import {
 } from "lucide-react";
 
 import api from "../services/api";
+import { useAuth } from "../context/AuthContext";
 import { reconnectSocket } from "../services/socket";
 import { formatLocalDateTime } from "../utils/formatTime";
+import { resolveNotificationRoute } from "../utils/portalHelpers";
+import { getEffectiveRole } from "../utils/roles";
 
 const getError = (error) =>
   error.response?.data?.message || error.message || "Something went wrong.";
@@ -22,6 +26,9 @@ const getError = (error) =>
 const getId = (item) => (item ? item.id || item._id : null);
 
 export default function Notifications() {
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const effectiveRole = getEffectiveRole(user);
   const [notifications, setNotifications] = useState([]);
   const [invitations, setInvitations] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -121,7 +128,7 @@ export default function Notifications() {
       setNotifications((previous) => [
         { ...notification, _id: notifId },
         ...previous,
-      ].slice(0, 50));
+      ].slice(0, 100));
 
       if (!notification.isRead && !notification.is_read) {
         setUnreadCount((previous) => previous + 1);
@@ -495,10 +502,22 @@ export default function Notifications() {
         ) : (
           notifications.map((notification) => {
             const isRead = notification.isRead ?? notification.is_read;
+            const targetRoute = resolveNotificationRoute(notification, effectiveRole);
+            const handleCardClick = () => {
+              if (!isRead) {
+                markRead(notification._id);
+              }
+              if (targetRoute && targetRoute !== "/notifications") {
+                navigate(targetRoute);
+              }
+            };
             return (
               <div
                 key={notification._id}
+                onClick={targetRoute && targetRoute !== "/notifications" ? handleCardClick : undefined}
                 className={`flex flex-col justify-between gap-4 rounded-[24px] border p-4 shadow-2xs transition sm:flex-row sm:items-center ${
+                  targetRoute && targetRoute !== "/notifications" ? "cursor-pointer hover:border-[#2E8B63]/60" : ""
+                } ${
                   isRead
                     ? "border-[#D4DFD7] dark:border-[#1F2C26] bg-[#FAFBF9] dark:bg-[#111815]"
                     : "border-[#bce784] bg-[#bce784]/25 dark:border-[#A3E635]/40 dark:bg-[#1B2B15]"
@@ -510,6 +529,11 @@ export default function Notifications() {
                   </div>
 
                   <div>
+                    {notification.title && (
+                      <p className="text-xs font-extrabold uppercase tracking-wider text-[#2E8B63] dark:text-[#4ADE80]">
+                        {notification.title}
+                      </p>
+                    )}
                     <p className="text-sm font-bold text-[#141A18] dark:text-slate-100">
                       {notification.message}
                     </p>
@@ -525,12 +549,15 @@ export default function Notifications() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                   {!isRead && (
                     <button
                       type="button"
                       title="Mark as read"
-                      onClick={() => markRead(notification._id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        markRead(notification._id);
+                      }}
                       className="rounded-full bg-white dark:bg-[#0C120F] p-2 text-[#141A18] dark:text-slate-100 shadow-2xs hover:bg-[#bce784] dark:hover:bg-[#A3E635] dark:hover:text-[#090D0B] cursor-pointer"
                     >
                       <Check size={16} />
@@ -540,7 +567,10 @@ export default function Notifications() {
                   <button
                     type="button"
                     title="Delete notification"
-                    onClick={() => deleteNotification(notification._id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteNotification(notification._id);
+                    }}
                     className="rounded-full bg-white dark:bg-[#0C120F] p-2 text-[#5C6B66] dark:text-[#94A89D] shadow-2xs hover:bg-red-100 dark:hover:bg-red-950/60 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                   >
                     <Trash2 size={16} />

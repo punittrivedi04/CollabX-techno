@@ -1,13 +1,14 @@
-import pool from "../config/db.js";
+import pool, { ensureCollaborationTables } from "../config/db.js";
 import { formatNotification, parsePositiveInt } from "../utils/formatters.js";
 
 // 1. GET NOTIFICATIONS
 export const getNotifications = async (req, res, next) => {
     try {
+        await ensureCollaborationTables();
         const userId = req.user.id;
 
         const { rows: notifications } = await pool.query(`
-            SELECT id, user_id, title, message, type, is_read, created_at
+            SELECT id, user_id, title, message, type, link, metadata, is_read, created_at
             FROM notifications
             WHERE user_id = $1
             ORDER BY created_at DESC

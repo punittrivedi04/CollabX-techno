@@ -1,7 +1,7 @@
 -- ========================================================
 -- CollabX PostgreSQL Database Schema (Supabase / Production)
--- Complete Schema Specification Covering All 10 Tables,
--- Triggers, Stored Functions, and 27 Performance Indexes.
+-- Single Canonical Schema Specification Covering All 15 Tables,
+-- Triggers, Stored Functions, and Performance Indexes.
 -- ========================================================
 
 -- --------------------------------------------------------
@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS users (
     is_verified BOOLEAN DEFAULT FALSE,
     is_active BOOLEAN DEFAULT TRUE,
     refresh_token_hash TEXT,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- --------------------------------------------------------
@@ -33,18 +33,17 @@ CREATE TABLE IF NOT EXISTS projects (
     status VARCHAR(50) DEFAULT 'Planning',
     priority VARCHAR DEFAULT 'Medium',
     progress INTEGER DEFAULT 0,
-    deadline TIMESTAMP WITHOUT TIME ZONE,
+    deadline TIMESTAMPTZ,
     owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    mentor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     github_url TEXT,
     demo_url TEXT,
     ppt_url TEXT,
     is_on_leaderboard BOOLEAN DEFAULT FALSE,
-    leaderboard_submitted_at TIMESTAMP WITHOUT TIME ZONE,
+    leaderboard_submitted_at TIMESTAMPTZ,
     mentor_review TEXT,
     reviewed_at TIMESTAMPTZ,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- --------------------------------------------------------
@@ -64,7 +63,7 @@ CREATE TABLE IF NOT EXISTS project_mentors (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (project_id, user_id)
 );
 
@@ -80,10 +79,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     priority VARCHAR(50) DEFAULT 'Medium',
     assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    due_date TIMESTAMP WITHOUT TIME ZONE,
-    completed_at TIMESTAMP WITHOUT TIME ZONE,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    due_date TIMESTAMPTZ,
+    completed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- --------------------------------------------------------
@@ -95,8 +94,10 @@ CREATE TABLE IF NOT EXISTS notifications (
     title VARCHAR(255),
     message TEXT NOT NULL,
     type VARCHAR(50) DEFAULT 'info',
+    link TEXT,
+    metadata JSONB DEFAULT '{}'::jsonb,
     is_read BOOLEAN DEFAULT FALSE,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- --------------------------------------------------------
@@ -108,7 +109,7 @@ CREATE TABLE IF NOT EXISTS messages (
     sender_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     channel VARCHAR(20) DEFAULT 'official',
     content TEXT NOT NULL,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- --------------------------------------------------------
@@ -123,23 +124,23 @@ CREATE TABLE IF NOT EXISTS invitations (
     role VARCHAR DEFAULT 'member',
     status VARCHAR DEFAULT 'Pending',
     token VARCHAR,
-    expires_at TIMESTAMP WITHOUT TIME ZONE,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    expires_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- --------------------------------------------------------
--- 8. Activities Table (Audit Log & Feed)
+-- 8. Activities Table (Audit Log & Feed — Protected Against Cascade Wipes)
 -- --------------------------------------------------------
 CREATE TABLE IF NOT EXISTS activities (
     id SERIAL PRIMARY KEY,
-    project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
-    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     action VARCHAR NOT NULL,
     description TEXT NOT NULL,
     entity_type VARCHAR,
     entity_id INTEGER,
     metadata JSONB DEFAULT '{}'::jsonb,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- --------------------------------------------------------
@@ -152,7 +153,7 @@ CREATE TABLE IF NOT EXISTS announcements (
     target_role VARCHAR(30) DEFAULT 'all',
     project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- --------------------------------------------------------
@@ -162,7 +163,7 @@ CREATE TABLE IF NOT EXISTS project_stars (
     id SERIAL PRIMARY KEY,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
     UNIQUE (project_id, user_id)
 );
 
@@ -178,8 +179,8 @@ CREATE TABLE IF NOT EXISTS member_removal_requests (
     status VARCHAR(20) NOT NULL DEFAULT 'Pending',
     decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     decision_note TEXT,
-    decided_at TIMESTAMP WITHOUT TIME ZONE,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    decided_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- --------------------------------------------------------
@@ -188,14 +189,14 @@ CREATE TABLE IF NOT EXISTS member_removal_requests (
 CREATE TABLE IF NOT EXISTS weekly_updates (
     id SERIAL PRIMARY KEY,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     done_this_week TEXT NOT NULL,
     planned_next_week TEXT,
     blockers TEXT,
     completion_pct INTEGER CHECK (completion_pct >= 0 AND completion_pct <= 100),
     week_start DATE,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- --------------------------------------------------------
@@ -207,19 +208,19 @@ CREATE TABLE IF NOT EXISTS project_meetings (
     title VARCHAR(200) NOT NULL,
     description TEXT,
     meeting_type VARCHAR(30) DEFAULT 'meeting',
-    scheduled_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+    scheduled_at TIMESTAMPTZ NOT NULL,
     duration_minutes INTEGER DEFAULT 30,
     meeting_link TEXT,
     location VARCHAR(200),
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     reminder_24h_sent BOOLEAN DEFAULT FALSE,
     reminder_1h_sent BOOLEAN DEFAULT FALSE,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- --------------------------------------------------------
--- 14. Hardware Requirements & Community Help Offers
+-- 14. Hardware & Software Requirements
 -- --------------------------------------------------------
 CREATE TABLE IF NOT EXISTS hardware_requests (
     id SERIAL PRIMARY KEY,
@@ -235,21 +236,11 @@ CREATE TABLE IF NOT EXISTS hardware_requests (
     status VARCHAR(30) NOT NULL DEFAULT 'Open',
     verification_status VARCHAR(30) DEFAULT 'Verified',
     verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    verified_at TIMESTAMP WITHOUT TIME ZONE,
+    verified_at TIMESTAMPTZ,
     fulfilled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS hardware_offers (
-    id SERIAL PRIMARY KEY,
-    request_id INTEGER NOT NULL REFERENCES hardware_requests(id) ON DELETE CASCADE,
-    helper_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    offer_type VARCHAR(40) DEFAULT 'Lend',
-    message TEXT,
-    contact_info VARCHAR(200),
-    status VARCHAR(20) NOT NULL DEFAULT 'Pending',
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    fulfilled_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- ========================================================
@@ -284,7 +275,7 @@ BEGIN
     IF target_project_id IS NOT NULL THEN
         SELECT 
             COUNT(*)::int,
-            COUNT(*) FILTER (WHERE status = 'Completed')::int
+            COUNT(*) FILTER (WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('completed', 'done'))::int
         INTO v_total, v_completed
         FROM tasks
         WHERE project_id = target_project_id;
@@ -295,14 +286,25 @@ BEGIN
             v_progress := 0;
         END IF;
 
-        UPDATE projects
-        SET progress = v_progress,
-            status = CASE 
-                WHEN status = 'Completed' AND (v_total = 0 OR v_completed < v_total) THEN 'In Progress'
-                ELSE status
-            END,
-            updated_at = NOW()
-        WHERE id = target_project_id;
+        IF (v_total = 0 OR v_completed < v_total) THEN
+            UPDATE projects
+            SET progress = v_progress,
+                status = CASE 
+                    WHEN LOWER(TRIM(COALESCE(status, ''))) = 'completed' THEN 'In Progress'
+                    ELSE status
+                END,
+                updated_at = NOW()
+            WHERE id = target_project_id;
+        ELSE
+            UPDATE projects
+            SET progress = v_progress,
+                status = CASE 
+                    WHEN v_total > 0 AND v_completed = v_total AND LOWER(TRIM(COALESCE(status, ''))) IN ('in progress', 'planning') THEN 'Completed'
+                    ELSE status
+                END,
+                updated_at = NOW()
+            WHERE id = target_project_id;
+        END IF;
     END IF;
     RETURN NULL;
 END;
@@ -315,12 +317,11 @@ CREATE TRIGGER trg_sync_project_progress
     EXECUTE FUNCTION sync_project_progress();
 
 -- ========================================================
--- Production Performance Indexes (27 Total)
+-- Production Performance Indexes
 -- ========================================================
 
 -- 1. Project Indexes (5)
 CREATE INDEX IF NOT EXISTS idx_projects_owner_id ON projects (owner_id);
-CREATE INDEX IF NOT EXISTS idx_projects_mentor_id ON projects (mentor_id);
 CREATE INDEX IF NOT EXISTS idx_projects_leaderboard ON projects (is_on_leaderboard, status);
 CREATE INDEX IF NOT EXISTS idx_projects_status_created ON projects (status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_projects_leaderboard_rank ON projects (is_on_leaderboard, status, progress, leaderboard_submitted_at DESC);
@@ -330,13 +331,13 @@ CREATE INDEX IF NOT EXISTS idx_project_stars_project ON project_stars (project_i
 CREATE INDEX IF NOT EXISTS idx_project_stars_user ON project_stars (user_id);
 CREATE INDEX IF NOT EXISTS idx_project_members_project_user ON project_members (project_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_project_members_user_id ON project_members (user_id);
+CREATE INDEX IF NOT EXISTS idx_project_mentors_project_id ON project_mentors (project_id);
 CREATE INDEX IF NOT EXISTS idx_project_mentors_project_user ON project_mentors (project_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_project_mentors_user_id ON project_mentors (user_id);
 CREATE INDEX IF NOT EXISTS idx_member_removal_project_status ON member_removal_requests (project_id, status);
 CREATE INDEX IF NOT EXISTS idx_weekly_updates_project_created ON weekly_updates (project_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_project_meetings_project_scheduled ON project_meetings (project_id, scheduled_at ASC);
 CREATE INDEX IF NOT EXISTS idx_hardware_requests_status_created ON hardware_requests (status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_hardware_offers_request_id ON hardware_offers (request_id, created_at DESC);
 
 -- 3. Tasks Indexes (3)
 CREATE INDEX IF NOT EXISTS idx_tasks_project_status_assigned ON tasks (project_id, status, assigned_to);
@@ -361,7 +362,153 @@ CREATE INDEX IF NOT EXISTS idx_users_roll_no ON users (roll_no);
 CREATE INDEX IF NOT EXISTS idx_announcements_target_created ON announcements (target_role, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_announcements_project_created ON announcements (project_id, created_at DESC);
 
--- 7. Invitations Indexes (3)
+-- 7. Invitations Indexes (4)
 CREATE INDEX IF NOT EXISTS idx_invitations_recipient_status ON invitations (recipient_id, status);
 CREATE INDEX IF NOT EXISTS idx_invitations_project_status ON invitations (project_id, status);
 CREATE INDEX IF NOT EXISTS idx_invitations_email_status ON invitations (LOWER(recipient_email), status);
+CREATE INDEX IF NOT EXISTS idx_invitations_token ON invitations (token);
+
+-- 8. Requirement Hub Verification Index & Safe Dedup Indexes
+CREATE INDEX IF NOT EXISTS idx_hardware_requests_verify_status ON hardware_requests (verification_status, created_at DESC);
+
+-- ========================================================
+-- Idempotent Constraint & Audit Log Protection Upgrades
+-- ========================================================
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mentor_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(30);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS role_classified BOOLEAN DEFAULT FALSE;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS is_on_leaderboard BOOLEAN DEFAULT FALSE;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS leaderboard_submitted_at TIMESTAMPTZ;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS mentor_review TEXT;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
+ALTER TABLE invitations ADD COLUMN IF NOT EXISTS token VARCHAR;
+ALTER TABLE invitations ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE activities ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS link TEXT;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+ALTER TABLE hardware_requests ADD COLUMN IF NOT EXISTS requirement_type VARCHAR(30) DEFAULT 'Hardware';
+ALTER TABLE hardware_requests ADD COLUMN IF NOT EXISTS verification_status VARCHAR(30) DEFAULT 'Verified';
+ALTER TABLE hardware_requests ADD COLUMN IF NOT EXISTS verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE hardware_requests ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+ALTER TABLE hardware_requests ADD COLUMN IF NOT EXISTS fulfilled_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE hardware_requests ADD COLUMN IF NOT EXISTS fulfilled_at TIMESTAMPTZ;
+
+-- Upgrade any legacy TIMESTAMP WITHOUT TIME ZONE columns to unambiguous UTC TIMESTAMPTZ
+-- Preserves pre-2026-12-01 UTC-stored rows as UTC and post-2026-12-01 IST-stored rows as Asia/Kolkata.
+DO $$
+DECLARE
+    rec RECORD;
+    tz_name TEXT := COALESCE(NULLIF(current_setting('TIMEZONE', true), ''), 'UTC');
+    is_ist BOOLEAN := tz_name ILIKE 'Asia/%';
+BEGIN
+    FOR rec IN
+        SELECT table_name, column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND data_type = 'timestamp without time zone'
+          AND table_name IN (
+              'users', 'projects', 'project_mentors', 'tasks', 'notifications',
+              'messages', 'invitations', 'activities', 'announcements',
+              'project_stars', 'member_removal_requests', 'weekly_updates',
+              'project_meetings', 'hardware_requests'
+          )
+    LOOP
+        IF is_ist THEN
+            EXECUTE format(
+                'ALTER TABLE %I ALTER COLUMN %I TYPE TIMESTAMPTZ USING CASE WHEN %I >= TIMESTAMP ''2026-12-01 00:00:00'' THEN %I AT TIME ZONE ''Asia/Kolkata'' ELSE %I AT TIME ZONE ''UTC'' END',
+                rec.table_name, rec.column_name, rec.column_name, rec.column_name, rec.column_name
+            );
+        ELSE
+            EXECUTE format(
+                'ALTER TABLE %I ALTER COLUMN %I TYPE TIMESTAMPTZ USING %I AT TIME ZONE ''UTC''',
+                rec.table_name, rec.column_name, rec.column_name
+            );
+        END IF;
+    END LOOP;
+END $$;
+
+-- Ensure historical activities & weekly_updates are preserved (ON DELETE SET NULL instead of CASCADE)
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'activities_project_id_fkey' AND confdeltype != 'n'
+    ) THEN
+        ALTER TABLE activities DROP CONSTRAINT activities_project_id_fkey;
+        ALTER TABLE activities
+            ADD CONSTRAINT activities_project_id_fkey
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'activities_user_id_fkey' AND confdeltype != 'n'
+    ) THEN
+        ALTER TABLE activities DROP CONSTRAINT activities_user_id_fkey;
+        ALTER TABLE activities
+            ADD CONSTRAINT activities_user_id_fkey
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'weekly_updates' AND column_name = 'author_id' AND is_nullable = 'NO'
+    ) THEN
+        ALTER TABLE weekly_updates ALTER COLUMN author_id DROP NOT NULL;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'weekly_updates_author_id_fkey' AND confdeltype != 'n'
+    ) THEN
+        ALTER TABLE weekly_updates DROP CONSTRAINT weekly_updates_author_id_fkey;
+        ALTER TABLE weekly_updates
+            ADD CONSTRAINT weekly_updates_author_id_fkey
+            FOREIGN KEY (author_id) REFERENCES users(id) ON DELETE SET NULL;
+    END IF;
+END $$;
+
+-- Protect historical activities rows from accidental deletion / TRUNCATE unless explicitly force-purged
+-- Inside an authorized Admin force-purge transaction, set: SET LOCAL collabx.allow_audit_purge = 'true';
+CREATE OR REPLACE FUNCTION protect_activities_audit_log()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF current_setting('collabx.allow_audit_purge', true) = 'true' THEN
+        IF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+        END IF;
+        RETURN NULL;
+    END IF;
+    RAISE EXCEPTION 'Audit/activity logs are protected and cannot be deleted unless explicitly force-purged.';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_protect_activities_delete ON activities;
+CREATE TRIGGER trg_protect_activities_delete
+    BEFORE DELETE ON activities
+    FOR EACH ROW
+    EXECUTE FUNCTION protect_activities_audit_log();
+
+DROP TRIGGER IF EXISTS trg_protect_activities_truncate ON activities;
+CREATE TRIGGER trg_protect_activities_truncate
+    BEFORE TRUNCATE ON activities
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION protect_activities_audit_log();
+
+-- One-time conditional backfill + removal of legacy projects.mentor_id (project_mentors is sole source of truth)
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'projects' AND column_name = 'mentor_id'
+    ) THEN
+        INSERT INTO project_mentors (project_id, user_id, created_at)
+        SELECT id, mentor_id, COALESCE(updated_at, created_at, NOW())
+        FROM projects
+        WHERE mentor_id IS NOT NULL
+        ON CONFLICT (project_id, user_id) DO NOTHING;
+
+        DROP INDEX IF EXISTS idx_projects_mentor_id;
+        ALTER TABLE projects DROP COLUMN IF EXISTS mentor_id;
+    END IF;
+END $$;

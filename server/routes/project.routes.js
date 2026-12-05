@@ -9,7 +9,7 @@ import {
 } from "../controllers/project.controller.js";
 
 import protect from "../middleware/auth.middleware.js";
-import { blockDirectorMutations } from "../middleware/directorGuard.js";
+import { blockDirector, blockDirectorMutations } from "../middleware/directorGuard.js";
 import { requireProjectLeader, requireProjectMember } from "../middleware/ownershipGuard.js";
 import {
     getProjectWeeklyUpdates,
@@ -47,8 +47,8 @@ router.put("/:projectId/weekly-updates/:updateId", protect, blockDirectorMutatio
 router.patch("/:projectId/weekly-updates/:updateId", protect, blockDirectorMutations("Director operates in read-only executive mode. Weekly updates cannot be modified."), requireProjectMember("projectId"), updateProjectWeeklyUpdate);
 router.delete("/:projectId/weekly-updates/:updateId", protect, blockDirectorMutations("Director operates in read-only executive mode. Weekly updates cannot be modified."), requireProjectMember("projectId"), deleteProjectWeeklyUpdate);
 
-// CALENDAR & MEETINGS (Mentor or Admin can organize/edit/cancel; Team & Project Manager can view)
-router.get("/:projectId/meetings", protect, requireProjectMember("projectId"), getProjectMeetings);
+// CALENDAR & MEETINGS (Mentor or Admin can organize/edit/cancel; Team & Project Manager can view; Director blocked)
+router.get("/:projectId/meetings", protect, blockDirector("Director operates in executive view-only mode and does not access meetings."), requireProjectMember("projectId"), getProjectMeetings);
 router.post("/:projectId/meetings", protect, blockDirectorMutations("Director operates in read-only executive mode. Meetings cannot be modified."), requireProjectMember("projectId"), createProjectMeeting);
 router.put("/:projectId/meetings/:meetingId", protect, blockDirectorMutations("Director operates in read-only executive mode. Meetings cannot be modified."), requireProjectMember("projectId"), updateProjectMeeting);
 router.patch("/:projectId/meetings/:meetingId", protect, blockDirectorMutations("Director operates in read-only executive mode. Meetings cannot be modified."), requireProjectMember("projectId"), updateProjectMeeting);

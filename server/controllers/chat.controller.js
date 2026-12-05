@@ -49,7 +49,7 @@ export const getChatMessages = async (req, res, next) => {
         // Check project access (cached via bounded 3s micro cache, auto-invalidated on writes)
         const project = await projectAccessCache.getOrSet(`proj:${projectId}`, async () => {
             const projRes = await pool.query(
-                "SELECT id, owner_id, mentor_id, status FROM projects WHERE id = $1",
+                "SELECT id, owner_id, status FROM projects WHERE id = $1",
                 [projectId]
             );
             return projRes.rows[0] || null;
@@ -63,9 +63,7 @@ export const getChatMessages = async (req, res, next) => {
         }
 
         const isOwner = Number(project.owner_id) === Number(userId);
-        const isAssignedMentor =
-            Number(project.mentor_id) === Number(userId) ||
-            (await isUserProjectMentor(projectId, userId));
+        const isAssignedMentor = await isUserProjectMentor(projectId, userId);
 
         const checkIsMember = () =>
             projectAccessCache.getOrSet(`pm:${projectId}:${userId}`, async () => {
@@ -195,7 +193,7 @@ export const sendChatMessage = async (req, res, next) => {
 
         // Check project access
         const projRes = await pool.query(
-            "SELECT id, owner_id, mentor_id, status FROM projects WHERE id = $1",
+            "SELECT id, owner_id, status FROM projects WHERE id = $1",
             [projectId]
         );
 
@@ -208,9 +206,7 @@ export const sendChatMessage = async (req, res, next) => {
 
         const project = projRes.rows[0];
         const isOwner = Number(project.owner_id) === Number(userId);
-        const isAssignedMentor =
-            Number(project.mentor_id) === Number(userId) ||
-            (await isUserProjectMentor(projectId, userId));
+        const isAssignedMentor = await isUserProjectMentor(projectId, userId);
 
         if (channel === "unofficial") {
             if (!isOwner) {

@@ -34,6 +34,7 @@ export const reassignProjectTeamLeader = async ({
     io = null,
     req = null,
     requireAssignedMentorOnly = false,
+    allowDirectStudentEnrollment = false,
 }) => {
     const parsedProjectId = parsePositiveInt(projectId);
     const parsedTargetId = parsePositiveInt(targetUserId);
@@ -67,7 +68,7 @@ export const reassignProjectTeamLeader = async ({
         inTransaction = true;
 
         const projRes = await client.query(
-            "SELECT id, title, owner_id, mentor_id, status FROM projects WHERE id = $1 FOR UPDATE;",
+            "SELECT id, title, owner_id, status FROM projects WHERE id = $1 FOR UPDATE;",
             [parsedProjectId]
         );
 
@@ -85,9 +86,7 @@ export const reassignProjectTeamLeader = async ({
         }
 
         const isAssignedMentor =
-            isMentorActor &&
-            ((project.mentor_id && Number(project.mentor_id) === actorId) ||
-                (await isUserProjectMentor(parsedProjectId, actorId, client)));
+            isMentorActor && (await isUserProjectMentor(parsedProjectId, actorId, client));
         const isCurrentOwner = project.owner_id && Number(project.owner_id) === actorId;
 
         if (requireAssignedMentorOnly) {
@@ -121,27 +120,51 @@ export const reassignProjectTeamLeader = async ({
             };
         }
 
-        // Target user must be an active, verified student currently enrolled in this project's squad
-        const memberRes = await client.query(
-            `SELECT u.id, u.name, u.email, u.roll_no, u.role, u.is_active, u.is_verified
-             FROM project_members pm
-             JOIN users u ON pm.user_id = u.id
-             WHERE pm.project_id = $1 AND pm.user_id = $2
-             FOR UPDATE OF pm;`,
-            [parsedProjectId, parsedTargetId]
-        );
+        // Target user must be an active, verified student (already in squad unless admin direct enrollment is enabled)
+        const allowDirect = Boolean(allowDirectStudentEnrollment && isAdmin);
+        const memberRes = allowDirect
+            ? await client.query(
+                  `SELECT u.id, u.name, u.email, u.roll_no, u.role, u.is_active, u.is_verified
+                   FROM users u
+                   WHERE u.id = $1;`,
+                  [parsedTargetId]
+              )
+            : await client.query(
+                  `SELECT u.id, u.name, u.email, u.roll_no, u.role, u.is_active, u.is_verified
+                   FROM project_members pm
+                   JOIN users u ON pm.user_id = u.id
+                   WHERE pm.project_id = $1 AND pm.user_id = $2
+                   FOR UPDATE OF pm;`,
+                  [parsedProjectId, parsedTargetId]
+              );
 
         if (memberRes.rows.length === 0) {
             await client.query("ROLLBACK");
             inTransaction = false;
             return {
                 success: false,
-                status: 400,
-                message: "Team Leader can only be reassigned to an existing student member on this project.",
+                status: allowDirect ? 404 : 400,
+                message: allowDirect
+                    ? "Selected user was not found."
+                    : "Team Leader can only be reassigned to an existing student member on this project.",
             };
         }
 
         const newLeader = memberRes.rows[0];
+        const targetRole = String(newLeader.role || "student").toLowerCase().trim();
+        if (targetRole !== "student") {
+            await client.query("ROLLBACK");
+            inTransaction = false;
+            return {
+                success: false,
+                status: 400,
+                message:
+                    targetRole === "mentor" || targetRole === "faculty"
+                        ? "A Faculty Mentor cannot be assigned as Team Leader. Team Leader must be a student."
+                        : "Only student accounts can be assigned as Team Leader.",
+            };
+        }
+
         if (!newLeader.is_active || newLeader.is_verified === false) {
             await client.query("ROLLBACK");
             inTransaction = false;
@@ -149,16 +172,6 @@ export const reassignProjectTeamLeader = async ({
                 success: false,
                 status: 400,
                 message: "Selected user must be an active, verified student account.",
-            };
-        }
-
-        if (String(newLeader.role || "student").toLowerCase().trim() !== "student") {
-            await client.query("ROLLBACK");
-            inTransaction = false;
-            return {
-                success: false,
-                status: 400,
-                message: "Team Leader must be a student member of this project.",
             };
         }
 
@@ -318,7 +331,6 @@ export const reassignProjectTeamLeader = async ({
                 _id: project.id,
                 title: project.title,
                 owner_id: newLeader.id,
-                mentor_id: project.mentor_id,
             },
             teamLeader: {
                 id: newLeader.id,

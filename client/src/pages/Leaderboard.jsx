@@ -30,6 +30,7 @@ import {
 } from "../utils/portalHelpers";
 import { getRoleDisplayLabel } from "../utils/roles";
 import {
+  ConfirmDialog,
   EmptyState,
   ErrorAlert,
   LoadingState,
@@ -92,6 +93,7 @@ export default function Leaderboard() {
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [submittingId, setSubmittingId] = useState(null);
   const [votingId, setVotingId] = useState(null);
+  const [confirmWithdrawId, setConfirmWithdrawId] = useState(null);
 
   const fetchStarsBreakdown = useCallback(async (project) => {
     const projectId = project?.id;
@@ -390,15 +392,20 @@ export default function Leaderboard() {
     }
   };
 
-  const handleWithdrawProject = async (projectId) => {
+  const handleWithdrawProject = (projectId) => {
     if (submittingId) return;
-    if (!window.confirm("Remove / withdraw this project from the College Leaderboard? All star endorsements will be reset."))
-      return;
+    setConfirmWithdrawId(projectId);
+  };
+
+  const executeWithdrawProject = async () => {
+    if (!confirmWithdrawId || submittingId) return;
+    const projectId = confirmWithdrawId;
     setSubmittingId(projectId);
     setError("");
     setSuccess("");
     try {
       const res = await api.delete(`/leaderboard/projects/${projectId}/submit`);
+      setConfirmWithdrawId(null);
       setSuccess(res.data?.message || "Project removed from Leaderboard.");
       await loadLeaderboard(true);
       setShowSubmitModal(false);
@@ -1461,6 +1468,17 @@ export default function Leaderboard() {
           </div>
         )}
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmWithdrawId)}
+        onClose={() => !submittingId && setConfirmWithdrawId(null)}
+        onConfirm={executeWithdrawProject}
+        busy={Boolean(submittingId)}
+        tone="danger"
+        title="Withdraw from College Leaderboard"
+        confirmLabel="Withdraw Project"
+        message="Remove / withdraw this project from the College Leaderboard? All star endorsements will be reset."
+      />
     </div>
   );
 }

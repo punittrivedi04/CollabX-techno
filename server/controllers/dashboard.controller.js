@@ -33,8 +33,7 @@ export const getDashboard = async (req, res, next) => {
                     FROM projects p
                     LEFT JOIN users u ON p.owner_id = u.id
                     WHERE (
-                        p.owner_id = $1 
-                        OR p.mentor_id = $1 
+                        p.owner_id = $1
                         OR EXISTS (SELECT 1 FROM project_mentors pmn WHERE pmn.project_id = p.id AND pmn.user_id = $1)
                         OR p.id IN (SELECT project_id FROM project_members WHERE user_id = $1)
                     )

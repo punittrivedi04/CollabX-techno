@@ -2,7 +2,7 @@ import pool, { ensureCollaborationTables } from "../config/db.js";
 import { parsePositiveInt } from "./formatters.js";
 
 /**
- * Shared helper utilities for multi-mentor project assignments (`project_mentors` + `projects.mentor_id`).
+ * Shared helper utilities for project_mentors as the sole source of truth for project mentors.
  */
 
 export const isUserProjectMentor = async (projectId, userId, clientOrPool = pool) => {
@@ -13,15 +13,8 @@ export const isUserProjectMentor = async (projectId, userId, clientOrPool = pool
 
     const { rows } = await clientOrPool.query(
         `SELECT 1
-         FROM projects p
-         WHERE p.id = $1
-           AND (
-               p.mentor_id = $2
-               OR EXISTS (
-                   SELECT 1 FROM project_mentors pm
-                   WHERE pm.project_id = p.id AND pm.user_id = $2
-               )
-           )
+         FROM project_mentors
+         WHERE project_id = $1 AND user_id = $2
          LIMIT 1;`,
         [pid, uid]
     );
@@ -34,11 +27,10 @@ export const getProjectMentorIds = async (projectId, clientOrPool = pool) => {
     if (clientOrPool === pool) await ensureCollaborationTables();
 
     const { rows } = await clientOrPool.query(
-        `SELECT DISTINCT uid FROM (
-            SELECT mentor_id AS uid FROM projects WHERE id = $1 AND mentor_id IS NOT NULL
-            UNION
-            SELECT user_id AS uid FROM project_mentors WHERE project_id = $1
-        ) t WHERE uid IS NOT NULL;`,
+        `SELECT user_id AS uid
+         FROM project_mentors
+         WHERE project_id = $1
+         ORDER BY created_at ASC, user_id ASC;`,
         [pid]
     );
     return rows.map((r) => Number(r.uid)).filter(Boolean);
@@ -51,28 +43,19 @@ export const getProjectMentorsMap = async (projectIds, clientOrPool = pool) => {
     if (clientOrPool === pool) await ensureCollaborationTables();
 
     const { rows } = await clientOrPool.query(
-        `SELECT DISTINCT ON (src.project_id, u.id)
-                src.project_id,
-                src.is_primary,
-                src.added_by,
-                src.assigned_at,
+        `SELECT pm.project_id,
+                (ROW_NUMBER() OVER (PARTITION BY pm.project_id ORDER BY pm.created_at ASC NULLS LAST, pm.user_id ASC) = 1) AS is_primary,
+                pm.added_by,
+                pm.created_at AS assigned_at,
                 u.id,
                 u.name,
                 u.email,
                 u.roll_no,
                 u.phone
-         FROM (
-             SELECT pm.project_id, pm.user_id, (p.mentor_id = pm.user_id) AS is_primary, pm.added_by, pm.created_at AS assigned_at
-             FROM project_mentors pm
-             JOIN projects p ON p.id = pm.project_id
-             WHERE pm.project_id = ANY($1)
-             UNION ALL
-             SELECT p.id AS project_id, p.mentor_id AS user_id, TRUE AS is_primary, NULL::int AS added_by, p.created_at AS assigned_at
-             FROM projects p
-             WHERE p.id = ANY($1) AND p.mentor_id IS NOT NULL
-         ) src
-         JOIN users u ON u.id = src.user_id
-         ORDER BY src.project_id, u.id, src.is_primary DESC, src.assigned_at ASC NULLS LAST;`,
+         FROM project_mentors pm
+         JOIN users u ON u.id = pm.user_id
+         WHERE pm.project_id = ANY($1)
+         ORDER BY pm.project_id, pm.created_at ASC NULLS LAST, pm.user_id ASC;`,
         [cleanIds]
     );
 
@@ -124,11 +107,8 @@ export const addProjectMentorRecord = async ({ projectId, mentorId, addedBy = nu
     );
 
     await executor.query(
-        `UPDATE projects
-         SET mentor_id = COALESCE(mentor_id, $1),
-             updated_at = NOW()
-         WHERE id = $2;`,
-        [mid, pid]
+        "UPDATE projects SET updated_at = NOW() WHERE id = $1;",
+        [pid]
     );
 
     return true;
@@ -156,14 +136,8 @@ export const removeProjectMentorRecord = async ({ projectId, mentorId, client = 
     const nextPrimaryMentorId = remaining[0]?.user_id ? Number(remaining[0].user_id) : null;
 
     await executor.query(
-        `UPDATE projects
-         SET mentor_id = CASE
-                 WHEN mentor_id = $1 THEN $2
-                 ELSE mentor_id
-             END,
-             updated_at = NOW()
-         WHERE id = $3;`,
-        [mid, nextPrimaryMentorId, pid]
+        "UPDATE projects SET updated_at = NOW() WHERE id = $1;",
+        [pid]
     );
 
     return { removed: true, nextPrimaryMentorId };

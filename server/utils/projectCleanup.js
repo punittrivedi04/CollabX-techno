@@ -21,6 +21,7 @@ export const purgeProjectAndDependents = async ({
     user,
     io = null,
     bypassOwnerCheck = false,
+    forcePurge = false,
 }) => {
     const parsedId = parsePositiveInt(projectId);
     if (!parsedId) {
@@ -48,7 +49,7 @@ export const purgeProjectAndDependents = async ({
 
         // 1. Fetch project with row-level lock
         const { rows: projRows } = await client.query(
-            "SELECT id, title, description, owner_id, mentor_id FROM projects WHERE id = $1 FOR UPDATE;",
+            "SELECT id, title, description, owner_id FROM projects WHERE id = $1 FOR UPDATE;",
             [parsedId]
         );
 
@@ -93,8 +94,6 @@ export const purgeProjectAndDependents = async ({
             SELECT DISTINCT uid FROM (
                 SELECT owner_id AS uid FROM projects WHERE id = $1 AND owner_id IS NOT NULL
                 UNION
-                SELECT mentor_id AS uid FROM projects WHERE id = $1 AND mentor_id IS NOT NULL
-                UNION
                 SELECT user_id AS uid FROM project_mentors WHERE project_id = $1
                 UNION
                 SELECT user_id AS uid FROM project_members WHERE project_id = $1
@@ -122,12 +121,27 @@ export const purgeProjectAndDependents = async ({
         // e. Tasks assigned to or created for this project
         await client.query("DELETE FROM tasks WHERE project_id = $1;", [parsedId]);
 
-        // f. Project mentors & squad memberships
+        // f. Project mentors, squad memberships, removal requests, weekly updates & meetings
+        await client.query("DELETE FROM member_removal_requests WHERE project_id = $1;", [parsedId]);
+        await client.query("DELETE FROM weekly_updates WHERE project_id = $1;", [parsedId]);
+        await client.query("DELETE FROM project_meetings WHERE project_id = $1;", [parsedId]);
+        await client.query("UPDATE hardware_requests SET project_id = NULL WHERE project_id = $1;", [parsedId]);
         await client.query("DELETE FROM project_mentors WHERE project_id = $1;", [parsedId]);
         await client.query("DELETE FROM project_members WHERE project_id = $1;", [parsedId]);
 
-        // g. Audit logs & activities directly referencing this project
-        await client.query("DELETE FROM activities WHERE project_id = $1;", [parsedId]);
+        // g. Audit logs & activities: preserve historical audit trail unless an Admin explicitly requests forcePurge
+        if (forcePurge && isAdmin) {
+            await client.query("SET LOCAL collabx.allow_audit_purge = 'true';");
+            await client.query("DELETE FROM activities WHERE project_id = $1;", [parsedId]);
+        } else {
+            await client.query(
+                `UPDATE activities
+                 SET project_id = NULL,
+                     metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('archivedProjectId', $1, 'archivedProjectTitle', $2::text)
+                 WHERE project_id = $1;`,
+                [parsedId, project.title || ""]
+            );
+        }
 
         // h. Finally, delete the project record itself
         await client.query("DELETE FROM projects WHERE id = $1;", [parsedId]);

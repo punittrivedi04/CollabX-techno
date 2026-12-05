@@ -3,21 +3,11 @@ import { parsePositiveInt, escapeLikePattern, isPresentHttpUrl } from "../utils/
 import { readCache, aggregateCache, invalidateAllCaches } from "../utils/microCache.js";
 import logActivity from "../utils/activityLogger.js";
 import { isDirector } from "../middleware/directorGuard.js";
+import { getProjectMentorsMap } from "../utils/projectMentors.js";
 
-import { parseTimestamp } from "../utils/formatTime.js";
+import { toUtcIsoTimestamp } from "../utils/formatTime.js";
 
-const toIsoTimestamp = (val) => {
-    if (!val) return null;
-    if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val.toISOString();
-    const s = String(val).trim();
-    if (!s) return null;
-    // Preserve naive TIMESTAMP WITHOUT TIME ZONE strings without blindly appending 'Z'
-    if (!/(Z|[+-]\d{2}(?::?\d{2})?)$/i.test(s) && !/GMT|UTC/i.test(s)) {
-        return s;
-    }
-    const parsed = parseTimestamp(s);
-    return parsed ? parsed.toISOString() : s;
-};
+const toIsoTimestamp = (val) => toUtcIsoTimestamp(val);
 
 /**
  * 1. GET /api/leaderboard
@@ -31,9 +21,13 @@ export const getLeaderboard = async (req, res, next) => {
     try {
         const userId = req.user?.id ? Number(req.user.id) : null;
         const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 100) : "";
-        const cacheKey = `leaderboard:u:${userId || 0}:q:${search}`;
+        const parsedLimit = parsePositiveInt(req.query?.limit);
+        const limit = parsedLimit ? Math.min(200, parsedLimit) : 100;
+        const parsedOffset = Number.parseInt(String(req.query?.offset ?? "0"), 10);
+        const offset = Number.isSafeInteger(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+        const cacheKey = `leaderboard:u:${userId || 0}:q:${search}:l:${limit}:o:${offset}`;
 
-        const leaderboard = await aggregateCache.getOrSet(cacheKey, async () => {
+        const result = await aggregateCache.getOrSet(cacheKey, async () => {
             const params = [];
             let isStarredSelect = "FALSE AS is_starred";
             if (userId) {
@@ -50,9 +44,17 @@ export const getLeaderboard = async (req, res, next) => {
                     COALESCE(fl.description, '') ILIKE $${sIdx} ESCAPE '\\' OR
                     COALESCE(fl.owner_name, '') ILIKE $${sIdx} ESCAPE '\\' OR
                     COALESCE(fl.owner_roll_no, '') ILIKE $${sIdx} ESCAPE '\\' OR
-                    COALESCE(fl.mentor_name, '') ILIKE $${sIdx} ESCAPE '\\'
+                    EXISTS (
+                        SELECT 1 FROM project_mentors pmn
+                        JOIN users mu ON mu.id = pmn.user_id
+                        WHERE pmn.project_id = fl.id AND mu.name ILIKE $${sIdx} ESCAPE '\\'
+                    )
                 )`;
             }
+
+            params.push(limit, offset);
+            const limitIdx = `$${params.length - 1}`;
+            const offsetIdx = `$${params.length}`;
 
             const queryText = `
                 WITH full_leaderboard AS (
@@ -61,7 +63,6 @@ export const getLeaderboard = async (req, res, next) => {
                         p.ppt_url, p.demo_url, p.github_url, p.created_at,
                         p.leaderboard_submitted_at,
                         o.id AS owner_id, o.name AS owner_name, o.email AS owner_email, o.roll_no AS owner_roll_no,
-                        m.id AS mentor_id, m.name AS mentor_name, m.email AS mentor_email,
                         (SELECT COUNT(*)::int FROM project_stars ps WHERE ps.project_id = p.id) AS star_count,
                         ROW_NUMBER() OVER (
                             ORDER BY
@@ -71,7 +72,6 @@ export const getLeaderboard = async (req, res, next) => {
                         )::int AS rank
                     FROM projects p
                     LEFT JOIN users o ON o.id = p.owner_id
-                    LEFT JOIN users m ON m.id = p.mentor_id
                     WHERE p.is_on_leaderboard = TRUE
                       AND LOWER(TRIM(COALESCE(p.status, ''))) = 'completed'
                       AND (p.status IS NULL OR LOWER(TRIM(p.status)) != 'archived')
@@ -81,28 +81,33 @@ export const getLeaderboard = async (req, res, next) => {
                       AND p.demo_url IS NOT NULL AND TRIM(p.demo_url) != '' AND p.demo_url ~* '^https?://'
                 )
                 SELECT fl.*,
-                       ${isStarredSelect}
+                       ${isStarredSelect},
+                       COUNT(*) OVER()::int AS total_count
                 FROM full_leaderboard fl
                 WHERE ${searchWhereClause}
                 ORDER BY fl.rank ASC
-                LIMIT 100;
+                LIMIT ${limitIdx} OFFSET ${offsetIdx};
             `;
 
             const { rows: projects } = await pool.query(queryText, params);
 
-            if (projects.length === 0) return [];
+            if (projects.length === 0) return { projects: [], totalCount: 0 };
 
+            const totalCount = Number(projects[0].total_count || projects.length);
             const projectIds = projects.map((p) => p.id);
 
-            // Fetch squad members for public view
-            const membersRes = await pool.query(
-                `SELECT pm.project_id, pm.role, u.id, u.name, u.email, u.roll_no
-                 FROM project_members pm
-                 JOIN users u ON u.id = pm.user_id
-                 WHERE pm.project_id = ANY($1)
-                 ORDER BY u.name ASC;`,
-                [projectIds]
-            );
+            // Fetch squad members and all assigned mentors for public view via single batch
+            const [membersRes, mentorsMap] = await Promise.all([
+                pool.query(
+                    `SELECT pm.project_id, pm.role, u.id, u.name, u.email, u.roll_no
+                     FROM project_members pm
+                     JOIN users u ON u.id = pm.user_id
+                     WHERE pm.project_id = ANY($1)
+                     ORDER BY u.name ASC;`,
+                    [projectIds]
+                ),
+                getProjectMentorsMap(projectIds),
+            ]);
 
             const membersByProject = new Map();
             for (const row of membersRes.rows) {
@@ -119,7 +124,7 @@ export const getLeaderboard = async (req, res, next) => {
                 });
             }
 
-            return projects.map((p) => {
+            const leaderboard = projects.map((p) => {
                 const teamLeader = p.owner_id
                     ? {
                           id: p.owner_id,
@@ -130,14 +135,8 @@ export const getLeaderboard = async (req, res, next) => {
                       }
                     : null;
 
-                const mentor = p.mentor_id
-                    ? {
-                          id: p.mentor_id,
-                          _id: p.mentor_id,
-                          name: p.mentor_name || "Mentor",
-                          email: p.mentor_email || "",
-                      }
-                    : null;
+                const projectMentors = mentorsMap.get(p.id) || [];
+                const mentor = projectMentors[0] || null;
 
                 const allMembers = membersByProject.get(p.id) || [];
                 const members = allMembers.filter((m) => String(m.id) !== String(p.owner_id));
@@ -161,17 +160,23 @@ export const getLeaderboard = async (req, res, next) => {
                     teamLeader,
                     owner: teamLeader,
                     mentor,
+                    mentors: projectMentors,
                     members,
                     memberCount: members.length + (teamLeader ? 1 : 0),
                 };
             });
+            return { projects: leaderboard, totalCount };
         });
 
         return res.status(200).json({
             success: true,
-            count: leaderboard.length,
-            projects: leaderboard,
-            data: leaderboard,
+            count: result.projects.length,
+            totalCount: result.totalCount,
+            limit,
+            offset,
+            hasMore: offset + result.projects.length < result.totalCount,
+            projects: result.projects,
+            data: result.projects,
         });
     } catch (error) {
         next(error);
@@ -625,7 +630,7 @@ export const getProjectStarsBreakdown = async (req, res, next) => {
 
         // Verify project exists
         const { rows: projRows } = await pool.query(
-            "SELECT id, title, status, owner_id, mentor_id, is_on_leaderboard FROM projects WHERE id = $1;",
+            "SELECT id, title, status, owner_id, is_on_leaderboard FROM projects WHERE id = $1;",
             [projectId]
         );
 
@@ -643,8 +648,8 @@ export const getProjectStarsBreakdown = async (req, res, next) => {
 
         if (!project.is_on_leaderboard && !isOversight) {
             const isOwner = currentUserId && Number(project.owner_id) === currentUserId;
-            let isMentor = currentUserId && Number(project.mentor_id) === currentUserId;
-            if (!isMentor && currentUserId) {
+            let isMentor = false;
+            if (currentUserId) {
                 const mRes = await pool.query(
                     "SELECT 1 FROM project_mentors WHERE project_id = $1 AND user_id = $2 LIMIT 1;",
                     [projectId, currentUserId]

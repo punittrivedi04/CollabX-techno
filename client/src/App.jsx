@@ -27,6 +27,7 @@ import Leaderboard from "./pages/Leaderboard";
 import RequirementHub from "./pages/RequirementHub";
 import CalendarMeetingsPage from "./pages/CalendarMeetingsPage";
 import WeeklyUpdatesPage from "./pages/WeeklyUpdatesPage";
+import HelpPage from "./pages/HelpPage";
 
 // Admin Portal Pages
 import AdminOverview from "./pages/admin/AdminOverview";
@@ -142,9 +143,15 @@ function App() {
                 <Route path="/director/reports" element={<DirectorReports />} />
               </Route>
 
-              {/* Official Chat (Student, Admin, Mentor ONLY — Director Blocked) */}
+              {/* Official Chat & Calendar Meetings (Student, Admin, Mentor ONLY — Director Blocked) */}
               <Route element={<RoleGuard allowedRoles={["student", "admin", "mentor"]} />}>
                 <Route path="/chat" element={<Chat />} />
+                <Route path="/calendar" element={<CalendarMeetingsPage />} />
+              </Route>
+
+              {/* Role-Scoped Help Center (Student & Faculty Mentor ONLY) */}
+              <Route element={<RoleGuard allowedRoles={["student", "mentor"]} />}>
+                <Route path="/help" element={<HelpPage />} />
               </Route>
 
               {/* Role-Aware /students and /student shortcuts */}
@@ -155,7 +162,6 @@ function App() {
 
               {/* Shared Authenticated Utility Pages */}
               <Route path="/leaderboard" element={<Leaderboard />} />
-              <Route path="/calendar" element={<CalendarMeetingsPage />} />
               <Route path="/weekly-updates" element={<WeeklyUpdatesPage />} />
               <Route path="/requirements" element={<RequirementHub />} />
               <Route path="/hardware" element={<Navigate to="/requirements" replace />} />
