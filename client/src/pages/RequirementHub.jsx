@@ -4,8 +4,6 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Cpu,
-  Laptop,
   LoaderCircle,
   Pencil,
   Plus,
@@ -17,7 +15,11 @@ import {
 
 import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
-import { formatLocalDate, formatLocalDateTime, formatRelativeTimeLocal } from "../utils/formatTime";
+import {
+  formatLocalDate,
+  formatLocalDateTime,
+  formatRelativeTimeLocal,
+} from "../utils/formatTime";
 import { getErrorMessage } from "../utils/portalHelpers";
 import { getEffectiveRole } from "../utils/roles";
 import {
@@ -58,20 +60,20 @@ const ALL_CATEGORIES = [
 ];
 
 const URGENCY_STYLES = {
-  Low: "border-black/12 bg-neutral-100 text-neutral-700 dark:border-white/15 dark:bg-[#101014] dark:text-neutral-300",
+  Low: "border-black/10 bg-neutral-100 text-neutral-700 dark:border-white/12 dark:bg-[#101014] dark:text-neutral-300",
   Medium:
-    "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/40 dark:text-blue-300",
-  High: "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300",
+    "border-sky-200/80 bg-sky-50/80 text-sky-800 dark:border-sky-900/40 dark:bg-sky-950/30 dark:text-sky-300",
+  High: "border-amber-200/80 bg-amber-50/80 text-amber-800 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-300",
   Critical:
-    "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300",
+    "border-rose-200/80 bg-rose-50/80 text-rose-700 dark:border-rose-900/40 dark:bg-rose-950/30 dark:text-rose-300",
 };
 
 const STATUS_STYLES = {
-  Open: "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300",
+  Open: "border-emerald-200/80 bg-emerald-50/80 text-emerald-700 dark:border-emerald-900/40 dark:bg-emerald-950/30 dark:text-emerald-300",
   Fulfilled:
-    "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/40 dark:text-blue-300",
+    "border-sky-200/80 bg-sky-50/80 text-sky-800 dark:border-sky-900/40 dark:bg-sky-950/30 dark:text-sky-300",
   Closed:
-    "border-black/12 bg-neutral-100 text-neutral-600 dark:border-white/15 dark:bg-[#101014] dark:text-neutral-400",
+    "border-black/10 bg-neutral-100 text-neutral-600 dark:border-white/12 dark:bg-[#101014] dark:text-neutral-400",
 };
 
 export default function RequirementHub() {
@@ -116,7 +118,9 @@ export default function RequirementHub() {
     const uid = String(currentUserId);
     return projects.filter((p) => {
       if (!p) return false;
-      const ownerId = String(p.owner_id || p.owner?.id || p.owner?._id || p.owner || "");
+      const ownerId = String(
+        p.owner_id || p.owner?.id || p.owner?._id || p.owner || "",
+      );
       if (ownerId && ownerId === uid) return true;
       const list = Array.isArray(p.members)
         ? p.members
@@ -163,43 +167,52 @@ export default function RequirementHub() {
   const [totalCount, setTotalCount] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  const loadData = useCallback(async ({ append = false, offset = 0 } = {}) => {
-    try {
-      setError("");
-      const params = { limit: 50, offset };
-      if (typeFilter !== "All") params.requirementType = typeFilter;
-      if (statusFilter === "Mine") params.mine = "true";
-      else if (statusFilter === "Pending Verification")
-        params.verificationStatus = "Pending Verification";
-      else if (statusFilter === "Given") params.status = "Fulfilled";
-      else if (statusFilter !== "All") params.status = statusFilter;
-      if (categoryFilter !== "All") params.category = categoryFilter;
-      if (search.trim()) params.search = search.trim();
+  const loadData = useCallback(
+    async ({ append = false, offset = 0 } = {}) => {
+      try {
+        setError("");
+        const params = { limit: 50, offset };
+        if (typeFilter !== "All") params.requirementType = typeFilter;
+        if (statusFilter === "Mine") params.mine = "true";
+        else if (statusFilter === "Pending Verification")
+          params.verificationStatus = "Pending Verification";
+        else if (statusFilter === "Given") params.status = "Fulfilled";
+        else if (statusFilter !== "All") params.status = statusFilter;
+        if (categoryFilter !== "All") params.category = categoryFilter;
+        if (search.trim()) params.search = search.trim();
 
-      const [reqRes, projRes] = await Promise.all([
-        api.get("/requirements", { params }),
-        append ? Promise.resolve(null) : api.get("/projects", { params: { limit: 500 } }).catch(() => ({ data: { projects: [] } })),
-      ]);
-      const nextList = Array.isArray(reqRes.data?.requests) ? reqRes.data.requests : [];
-      setRequests((prev) => {
-        if (!append) return nextList;
-        const seen = new Set(prev.map((r) => r.id));
-        return [...prev, ...nextList.filter((r) => !seen.has(r.id))];
-      });
-      setHasMore(Boolean(reqRes.data?.hasMore));
-      setTotalCount(Number(reqRes.data?.totalCount ?? nextList.length));
-      if (projRes) {
-        setProjects(
-          Array.isArray(projRes.data?.projects) ? projRes.data.projects : [],
-        );
+        const [reqRes, projRes] = await Promise.all([
+          api.get("/requirements", { params }),
+          append
+            ? Promise.resolve(null)
+            : api
+                .get("/projects", { params: { limit: 500 } })
+                .catch(() => ({ data: { projects: [] } })),
+        ]);
+        const nextList = Array.isArray(reqRes.data?.requests)
+          ? reqRes.data.requests
+          : [];
+        setRequests((prev) => {
+          if (!append) return nextList;
+          const seen = new Set(prev.map((r) => r.id));
+          return [...prev, ...nextList.filter((r) => !seen.has(r.id))];
+        });
+        setHasMore(Boolean(reqRes.data?.hasMore));
+        setTotalCount(Number(reqRes.data?.totalCount ?? nextList.length));
+        if (projRes) {
+          setProjects(
+            Array.isArray(projRes.data?.projects) ? projRes.data.projects : [],
+          );
+        }
+      } catch (err) {
+        setError(getErrorMessage(err, "Unable to load requirements."));
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
       }
-    } catch (err) {
-      setError(getErrorMessage(err, "Unable to load requirements."));
-    } finally {
-      setLoading(false);
-      setLoadingMore(false);
-    }
-  }, [typeFilter, statusFilter, categoryFilter, search]);
+    },
+    [typeFilter, statusFilter, categoryFilter, search],
+  );
 
   useEffect(() => {
     let active = true;
@@ -217,10 +230,14 @@ export default function RequirementHub() {
 
         const [reqRes, projRes] = await Promise.all([
           api.get("/requirements", { params }),
-          api.get("/projects", { params: { limit: 500 } }).catch(() => ({ data: { projects: [] } })),
+          api
+            .get("/projects", { params: { limit: 500 } })
+            .catch(() => ({ data: { projects: [] } })),
         ]);
         if (!active) return;
-        const nextList = Array.isArray(reqRes.data?.requests) ? reqRes.data.requests : [];
+        const nextList = Array.isArray(reqRes.data?.requests)
+          ? reqRes.data.requests
+          : [];
         setRequests(nextList);
         setHasMore(Boolean(reqRes.data?.hasMore));
         setTotalCount(Number(reqRes.data?.totalCount ?? nextList.length));
@@ -270,7 +287,8 @@ export default function RequirementHub() {
 
   const canModifyCardItem = useCallback(
     (reqItem) => {
-      if (!reqItem || !currentUserId) return { canEdit: false, canDelete: false };
+      if (!reqItem || !currentUserId)
+        return { canEdit: false, canDelete: false };
       const uid = String(currentUserId);
       const isMine = String(reqItem.requesterId) === uid;
       if (isAdmin) {
@@ -280,13 +298,16 @@ export default function RequirementHub() {
         return { canEdit: false, canDelete: false };
       }
       const hasProjectMentors =
-        Array.isArray(reqItem.projectMentors) && reqItem.projectMentors.length > 0;
+        Array.isArray(reqItem.projectMentors) &&
+        reqItem.projectMentors.length > 0;
       const inReqMentors =
         hasProjectMentors &&
         reqItem.projectMentors.some((m) => String(m?.id || m?._id) === uid);
       const inMyMentoredProjects =
         Boolean(reqItem.projectId) &&
-        projects.some((p) => String(p.id || p._id) === String(reqItem.projectId));
+        projects.some(
+          (p) => String(p.id || p._id) === String(reqItem.projectId),
+        );
       const isDirectStudentMentor =
         Boolean(reqItem.requester?.mentorId) &&
         String(reqItem.requester.mentorId) === uid;
@@ -296,7 +317,8 @@ export default function RequirementHub() {
       const allowed = reqItem.projectId
         ? inReqMentors ||
           inMyMentoredProjects ||
-          (!hasProjectMentors && (isMine || isVerifier || isDirectStudentMentor))
+          (!hasProjectMentors &&
+            (isMine || isVerifier || isDirectStudentMentor))
         : isMine || isVerifier || isDirectStudentMentor;
       return {
         canEdit: allowed,
@@ -364,11 +386,16 @@ export default function RequirementHub() {
       };
 
       if (isEditing) {
-        const res = await api.patch(`/requirements/${editingRequest.id}`, payload);
+        const res = await api.patch(
+          `/requirements/${editingRequest.id}`,
+          payload,
+        );
         const updatedReq = res.data?.request || res.data?.data || null;
         if (updatedReq) {
           setRequests((prev) =>
-            prev.map((item) => (String(item.id) === String(editingRequest.id) ? updatedReq : item)),
+            prev.map((item) =>
+              String(item.id) === String(editingRequest.id) ? updatedReq : item,
+            ),
           );
         }
         setSuccess(res.data?.message || "Requirement updated.");
@@ -394,7 +421,9 @@ export default function RequirementHub() {
       setModalError(
         getErrorMessage(
           err,
-          isEditing ? "Failed to update requirement." : "Failed to submit requirement.",
+          isEditing
+            ? "Failed to update requirement."
+            : "Failed to submit requirement.",
         ),
       );
     } finally {
@@ -464,7 +493,9 @@ export default function RequirementHub() {
     try {
       const res = await api.delete(`/requirements/${requestId}`);
       setConfirmDeleteItem(null);
-      setRequests((prev) => prev.filter((item) => String(item.id) !== String(requestId)));
+      setRequests((prev) =>
+        prev.filter((item) => String(item.id) !== String(requestId)),
+      );
       setTotalCount((prev) => Math.max(0, Number(prev || 1) - 1));
       setSuccess(res.data?.message || "Requirement deleted.");
       await loadData({ append: false, offset: 0 });
@@ -477,7 +508,10 @@ export default function RequirementHub() {
   };
 
   const accessibleProjectIds = useMemo(
-    () => new Set(projects.map((p) => String(p?.id || p?._id || "")).filter(Boolean)),
+    () =>
+      new Set(
+        projects.map((p) => String(p?.id || p?._id || "")).filter(Boolean),
+      ),
     [projects],
   );
 
@@ -493,7 +527,9 @@ export default function RequirementHub() {
 
       if (isMentor) {
         if (!pid) return isMine;
-        const mentors = Array.isArray(reqItem.projectMentors) ? reqItem.projectMentors : [];
+        const mentors = Array.isArray(reqItem.projectMentors)
+          ? reqItem.projectMentors
+          : [];
         if (mentors.some((m) => String(m?.id || m?._id) === uid)) return true;
         if (accessibleProjectIds.has(pid)) return true;
         return mentors.length === 0 && isMine;
@@ -503,13 +539,22 @@ export default function RequirementHub() {
         if (!pid) return isMine;
         return (
           accessibleProjectIds.has(pid) ||
-          String(reqItem.teamLeader?.id || reqItem.teamLeader?._id || "") === uid
+          String(reqItem.teamLeader?.id || reqItem.teamLeader?._id || "") ===
+            uid
         );
       }
 
       return false;
     });
-  }, [requests, isAdmin, isDirector, isMentor, isStudent, currentUserId, accessibleProjectIds]);
+  }, [
+    requests,
+    isAdmin,
+    isDirector,
+    isMentor,
+    isStudent,
+    currentUserId,
+    accessibleProjectIds,
+  ]);
 
   const pendingVerificationRequests = visibleRequests.filter(
     (r) => r.verificationStatus === "Pending Verification",
@@ -529,23 +574,32 @@ export default function RequirementHub() {
   const statusTabs = isMentor
     ? ["All", "Pending Verification", "Open", "Given", "Mine"]
     : canMarkGiven
-      ? ["All", "Pending Verification", "Open", "Given", ...(isAdmin ? ["Mine"] : [])]
+      ? [
+          "All",
+          "Pending Verification",
+          "Open",
+          "Given",
+          ...(isAdmin ? ["Mine"] : []),
+        ]
       : ["All", "Open", "Given", "Mine"];
 
   return (
-    <div className="space-y-6 text-neutral-950 dark:text-white">
-      {/* Header Banner */}
-      <div className="flex flex-col justify-between gap-4 rounded-[28px] border border-[#D4DFD7] bg-[#FAFBF9] p-6 shadow-2xs sm:flex-row sm:items-center dark:border-white/12 dark:bg-[#08080A]">
+    <div className="space-y-5 text-neutral-900 dark:text-white">
+      {/* Header */}
+      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-black/10 bg-white px-6 py-5 shadow-2xs sm:flex-row sm:items-center dark:border-white/12 dark:bg-[#08080A]">
         <div className="flex items-start gap-3.5">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[#D4DFD7] bg-[#EFF4F0] text-[#1E6B4B] dark:border-white/15 dark:bg-[#101014] dark:text-[#A3E635]">
-            <Boxes size={22} />
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-black/10 bg-neutral-50 text-neutral-800 dark:border-white/12 dark:bg-[#101014] dark:text-[#A3E635]">
+            <Boxes size={20} />
           </div>
           <div>
-            <h1 className="text-xl font-extrabold tracking-tight text-neutral-950 dark:text-white">
+            <h1 className="text-lg font-extrabold tracking-tight text-neutral-950 dark:text-white">
               Requirement Hub (Hardware &amp; Software)
             </h1>
-            <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">
-              Students/Team Leaders submit hardware or software requirements for Faculty Mentor verification; Mentors can also post verified requirements directly to Admin &amp; Director portals so they can mark them Given.
+            <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+              Students/Team Leaders submit hardware or software requirements for
+              Faculty Mentor verification; Mentors can also post verified
+              requirements directly to Admin &amp; Director portals so they can
+              mark them Given.
             </p>
           </div>
         </div>
@@ -554,9 +608,9 @@ export default function RequirementHub() {
           <button
             type="button"
             onClick={openRequestModal}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-full bg-[#141A17] px-5 py-2.5 text-sm font-bold text-[#BEF264] shadow-xs transition hover:bg-[#1E6B4B] hover:text-white dark:border dark:border-[#2E4237] dark:bg-[#1B2822] dark:text-[#A3E635] dark:hover:border-[#A3E635] dark:hover:bg-[#A3E635] dark:hover:text-[#090D0B]"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#141A17] px-4 py-2 text-xs font-bold text-white transition hover:bg-neutral-800 dark:border dark:border-white/15 dark:bg-[#18181D] dark:hover:bg-[#222229]"
           >
-            <Plus size={16} />
+            <Plus size={15} />
             <span>Post Requirement</span>
           </button>
         )}
@@ -565,51 +619,46 @@ export default function RequirementHub() {
       <ErrorAlert message={error} onDismiss={() => setError("")} />
       <SuccessAlert message={success} onDismiss={() => setSuccess("")} />
 
-      {/* Mentor Verification Queue Banner (Mentors only; Admin & Director see only Mentor-approved items) */}
+      {/* Mentor Verification Queue Banner */}
       {isMentor && pendingVerificationRequests.length > 0 && (
-        <div className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50/60 p-5 dark:border-amber-800/50 dark:bg-amber-950/20">
+        <div className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50/50 p-5 dark:border-amber-900/40 dark:bg-amber-950/15">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <ShieldCheck
-                size={18}
+                size={17}
                 className="text-amber-700 dark:text-amber-300"
               />
-              <h2 className="text-sm font-extrabold text-amber-950 dark:text-amber-200">
-                Pending Mentor Verification ({pendingVerificationRequests.length})
+              <h2 className="text-xs font-extrabold uppercase tracking-wider text-amber-950 dark:text-amber-200">
+                Pending Mentor Verification (
+                {pendingVerificationRequests.length})
               </h2>
             </div>
-            <span className="text-xs text-amber-800 dark:text-amber-300">
-              Student requests stay hidden from Admin &amp; Director portals until verified by their Faculty Mentor.
+            <span className="text-xs text-amber-800/80 dark:text-amber-300/80">
+              Verified by Faculty Mentor before appearing for Admin &amp;
+              Director.
             </span>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             {pendingVerificationRequests.map((reqItem) => {
               const busyReq = busyActionId === reqItem.id;
               return (
                 <div
                   key={reqItem.id}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-amber-200 bg-white p-4 sm:flex-row sm:items-center dark:border-amber-900/40 dark:bg-[#08080A]"
+                  className="flex flex-col justify-between gap-3 rounded-xl border border-black/10 bg-white p-4 sm:flex-row sm:items-center dark:border-white/12 dark:bg-[#08080A]"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-extrabold text-neutral-950 dark:text-white">
+                      <span className="text-sm font-bold text-neutral-950 dark:text-white">
                         {reqItem.title}
                       </span>
-                      <span className="rounded-md border border-black/12 bg-neutral-100 px-2 py-0.5 text-[10px] font-bold dark:border-white/15 dark:bg-[#101014]">
-                        {reqItem.requirementType} · Qty {reqItem.quantity}
-                      </span>
-                      <span
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
-                          URGENCY_STYLES[reqItem.urgency] || URGENCY_STYLES.Medium
-                        }`}
-                      >
+                      <span className="text-xs text-neutral-500 dark:text-neutral-400">
+                        · {reqItem.requirementType} · Qty {reqItem.quantity} ·{" "}
                         {reqItem.urgency}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-[11px] text-neutral-600 dark:text-neutral-400">
-                      Requested by{" "}
-                      <strong>{reqItem.requester?.name || "Student"}</strong>
+                    <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                      {reqItem.requester?.name || "Student"}
                       {reqItem.projectTitle ? ` · ${reqItem.projectTitle}` : ""}
                       {reqItem.description ? ` — ${reqItem.description}` : ""}
                     </p>
@@ -620,16 +669,16 @@ export default function RequirementHub() {
                       type="button"
                       disabled={busyReq}
                       onClick={() => handleVerifyRequest(reqItem.id, "verify")}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-[#1E6B4B] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#155038] disabled:opacity-50"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-[#141A17] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:border dark:border-white/15 dark:bg-[#18181D]"
                     >
                       <Check size={13} />
-                      <span>{busyReq ? "Working..." : "Verify & Publish"}</span>
+                      <span>{busyReq ? "Working..." : "Verify"}</span>
                     </button>
                     <button
                       type="button"
                       disabled={busyReq}
                       onClick={() => handleVerifyRequest(reqItem.id, "reject")}
-                      className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3.5 py-2 text-xs`}
+                      className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-xs`}
                     >
                       <X size={13} />
                       <span>Reject</span>
@@ -640,7 +689,7 @@ export default function RequirementHub() {
                         disabled={busyReq}
                         onClick={() => openEditModal(reqItem)}
                         title="Edit requirement"
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-black/15 bg-white px-2.5 py-2 text-xs font-bold text-neutral-800 transition hover:bg-neutral-50 disabled:opacity-50 dark:border-white/15 dark:bg-[#101014] dark:text-neutral-200"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-black/10 bg-white px-2.5 py-1.5 text-xs font-semibold text-neutral-700 transition hover:bg-neutral-50 disabled:opacity-50 dark:border-white/12 dark:bg-[#101014] dark:text-neutral-200"
                       >
                         <Pencil size={12} />
                         <span>Edit</span>
@@ -652,7 +701,7 @@ export default function RequirementHub() {
                         disabled={busyReq}
                         onClick={() => handleDelete(reqItem)}
                         title="Delete requirement"
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-2.5 py-2 text-xs font-bold text-red-600 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-100/70 disabled:opacity-50 dark:border-rose-900/40 dark:bg-rose-950/25 dark:text-rose-400"
                       >
                         <Trash2 size={12} />
                         <span>Delete</span>
@@ -666,8 +715,8 @@ export default function RequirementHub() {
         </div>
       )}
 
-      {/* Filter Bar */}
-      <div className="flex flex-col gap-3">
+      {/* Filters */}
+      <div className="space-y-3 rounded-2xl border border-black/10 bg-white p-4 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {statusTabs.map((tab) => (
@@ -675,10 +724,10 @@ export default function RequirementHub() {
                 key={tab}
                 type="button"
                 onClick={() => setStatusFilter(tab)}
-                className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-bold transition ${
+                className={`cursor-pointer rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
                   statusFilter === tab
-                    ? "border-[#141A17] bg-[#141A17] text-[#BEF264] dark:border-[#A3E635] dark:bg-[#A3E635] dark:text-[#090D0B]"
-                    : "border-black/12 bg-white text-neutral-700 hover:bg-neutral-50 dark:border-white/15 dark:bg-[#08080A] dark:text-neutral-300"
+                    ? "border-[#141A17] bg-[#141A17] text-white dark:border-white/20 dark:bg-white dark:text-neutral-950"
+                    : "border-black/10 bg-white text-neutral-600 hover:bg-neutral-50 dark:border-white/12 dark:bg-[#101014] dark:text-neutral-300 dark:hover:bg-[#16161C]"
                 }`}
               >
                 {tab === "Mine" ? "My Requests" : tab}
@@ -692,10 +741,10 @@ export default function RequirementHub() {
                 key={t}
                 type="button"
                 onClick={() => setTypeFilter(t)}
-                className={`cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                className={`cursor-pointer rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                   typeFilter === t
-                    ? "border-[#1E6B4B] bg-[#E3F3EB] text-[#1E6B4B] dark:border-[#A3E635] dark:bg-[#13291E] dark:text-[#A3E635]"
-                    : "border-black/12 bg-white text-neutral-600 dark:border-white/15 dark:bg-[#08080A] dark:text-neutral-300"
+                    ? "border-black/25 bg-neutral-100 font-bold text-neutral-950 dark:border-white/25 dark:bg-[#18181D] dark:text-white"
+                    : "border-black/10 bg-white text-neutral-500 hover:text-neutral-900 dark:border-white/12 dark:bg-[#101014] dark:text-neutral-400 dark:hover:text-white"
                 }`}
               >
                 {t === "All" ? "All Types" : t}
@@ -704,11 +753,12 @@ export default function RequirementHub() {
           </div>
         </div>
 
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
-            className="rounded-xl border border-black/12 bg-white px-3 py-2 text-xs font-semibold text-neutral-900 outline-none dark:border-white/15 dark:bg-[#08080A] dark:text-white"
+            aria-label="Filter by category"
+            className="rounded-xl border border-black/10 bg-white px-3 py-2 text-xs font-medium text-neutral-800 outline-none dark:border-white/12 dark:bg-[#101014] dark:text-white"
           >
             {ALL_CATEGORIES.map((c) => (
               <option key={c} value={c}>
@@ -727,7 +777,7 @@ export default function RequirementHub() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search software, hardware, project..."
-              className="w-full rounded-xl border border-black/12 bg-white py-2 pl-9 pr-3 text-xs font-medium text-neutral-900 outline-none focus:border-black/35 dark:border-white/15 dark:bg-[#08080A] dark:text-white"
+              className="w-full rounded-xl border border-black/10 bg-white py-2 pl-9 pr-3 text-xs font-medium text-neutral-900 outline-none focus:border-black/25 dark:border-white/12 dark:bg-[#101014] dark:text-white"
             />
           </div>
         </div>
@@ -735,12 +785,12 @@ export default function RequirementHub() {
 
       {/* Requirements List */}
       {loading ? (
-        <div className="flex items-center gap-2 py-8 text-sm font-semibold text-neutral-500">
-          <LoaderCircle size={18} className="animate-spin" />
+        <div className="flex items-center gap-2 rounded-2xl border border-black/10 bg-white px-6 py-8 text-xs font-semibold text-neutral-500 dark:border-white/12 dark:bg-[#08080A] dark:text-neutral-400">
+          <LoaderCircle size={16} className="animate-spin" />
           <span>Loading Requirement Hub...</span>
         </div>
       ) : visibleRequests.length === 0 ? (
-        <div className="rounded-2xl border border-black/12 bg-white p-8 dark:border-white/12 dark:bg-[#08080A]">
+        <div className="rounded-2xl border border-black/10 bg-white p-8 dark:border-white/12 dark:bg-[#08080A]">
           <EmptyState
             icon={Boxes}
             title="No requirements match"
@@ -750,259 +800,279 @@ export default function RequirementHub() {
       ) : (
         <>
           <div className="grid gap-4 md:grid-cols-2">
-          {visibleRequests.map((reqItem) => {
-            const isMine =
-              Boolean(currentUserId && reqItem.requesterId) &&
-              String(reqItem.requesterId) === String(currentUserId);
-            const { canEdit, canDelete } = canModifyCardItem(reqItem);
-            const isVerified = reqItem.verificationStatus === "Verified";
-            const isPendingVerify =
-              reqItem.verificationStatus === "Pending Verification";
-            const isRejectedVerify = reqItem.verificationStatus === "Rejected";
-            const isGiven =
-              reqItem.isGiven ||
-              reqItem.status === "Fulfilled" ||
-              reqItem.status === "Given";
-            const mentorNames = Array.isArray(reqItem.projectMentors) && reqItem.projectMentors.length > 0
-              ? reqItem.projectMentors.map((m) => m.name).filter(Boolean).join(", ")
-              : "";
-            const requesterRole = String(reqItem.requester?.role || "").toLowerCase();
-            const isMentorRequester =
-              requesterRole === "mentor" || requesterRole === "faculty";
-            const displayMentor =
-              mentorNames ||
-              (isMentorRequester ? reqItem.requester?.name : "") ||
-              reqItem.verifiedByName ||
-              "Unassigned";
+            {visibleRequests.map((reqItem) => {
+              const isMine =
+                Boolean(currentUserId && reqItem.requesterId) &&
+                String(reqItem.requesterId) === String(currentUserId);
+              const { canEdit, canDelete } = canModifyCardItem(reqItem);
+              const isVerified = reqItem.verificationStatus === "Verified";
+              const isPendingVerify =
+                reqItem.verificationStatus === "Pending Verification";
+              const isRejectedVerify = reqItem.verificationStatus === "Rejected";
+              const isGiven =
+                reqItem.isGiven ||
+                reqItem.status === "Fulfilled" ||
+                reqItem.status === "Given";
+              const mentorNames =
+                Array.isArray(reqItem.projectMentors) &&
+                reqItem.projectMentors.length > 0
+                  ? reqItem.projectMentors
+                      .map((m) => m.name)
+                      .filter(Boolean)
+                      .join(", ")
+                  : "";
+              const requesterRole = String(
+                reqItem.requester?.role || "",
+              ).toLowerCase();
+              const isMentorRequester =
+                requesterRole === "mentor" || requesterRole === "faculty";
+              const displayMentor =
+                mentorNames ||
+                (isMentorRequester ? reqItem.requester?.name : "") ||
+                reqItem.verifiedByName ||
+                "Unassigned";
 
-            return (
-              <div
-                key={reqItem.id}
-                className="flex flex-col justify-between gap-4 rounded-2xl border border-black/12 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]"
-              >
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1 rounded-md border border-black/12 bg-neutral-50 px-2 py-0.5 text-[10px] font-bold dark:border-white/15 dark:bg-[#101014]">
-                          {reqItem.requirementType === "Software" ? (
-                            <Laptop size={11} />
-                          ) : (
-                            <Cpu size={11} />
-                          )}
-                          <span>{reqItem.requirementType || "Hardware"}</span>
+              return (
+                <div
+                  key={reqItem.id}
+                  className="flex flex-col justify-between gap-4 rounded-2xl border border-black/10 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline gap-2">
+                          <h3 className="text-base font-bold text-neutral-950 dark:text-white">
+                            {reqItem.title}
+                          </h3>
+                          <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                            · {reqItem.requirementType || "Hardware"} · Qty{" "}
+                            {reqItem.quantity}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                          Requested by{" "}
+                          <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                            {reqItem.requester?.name || "Member"}
+                          </span>
+                          {reqItem.requester?.roll_no
+                            ? ` (${reqItem.requester.roll_no})`
+                            : ""}
+                          {reqItem.projectTitle
+                            ? ` · ${reqItem.projectTitle}`
+                            : ""}
+                          {" · "}
+                          {formatRelativeTimeLocal(reqItem.createdAt)}
+                        </p>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                            URGENCY_STYLES[reqItem.urgency] ||
+                            URGENCY_STYLES.Medium
+                          }`}
+                        >
+                          {reqItem.urgency}
                         </span>
-                        <h3 className="text-base font-extrabold text-neutral-950 dark:text-white">
-                          {reqItem.title}
-                        </h3>
-                        <span className="rounded-md border border-black/12 bg-neutral-100 px-2 py-0.5 text-[11px] font-bold dark:border-white/15 dark:bg-[#101014]">
-                          Qty: {reqItem.quantity}
+                        <span
+                          className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                            isGiven
+                              ? STATUS_STYLES.Fulfilled
+                              : STATUS_STYLES[reqItem.status] ||
+                                STATUS_STYLES.Open
+                          }`}
+                        >
+                          {isGiven ? "Given" : reqItem.status}
                         </span>
                       </div>
-                      <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
-                        Requested by{" "}
-                        <strong className="text-neutral-800 dark:text-neutral-200">
-                          {reqItem.requester?.name || "Member"}
-                        </strong>
-                        {reqItem.requester?.roll_no
-                          ? ` (${reqItem.requester.roll_no})`
-                          : ""}
-                        {reqItem.projectTitle
-                          ? ` · Project: ${reqItem.projectTitle}`
-                          : ""}
-                        {" · "}
-                        {formatRelativeTimeLocal(reqItem.createdAt)}
+                    </div>
+
+                    {(reqItem.projectTitle ||
+                      reqItem.teamLeader ||
+                      mentorNames ||
+                      isMentorRequester ||
+                      reqItem.verifiedByName) && (
+                      <div className="grid gap-2 rounded-xl border border-black/8 bg-neutral-50/70 px-3.5 py-2.5 text-xs sm:grid-cols-3 dark:border-white/10 dark:bg-[#101014]">
+                        <div className="min-w-0 truncate">
+                          <span className="text-neutral-500 dark:text-neutral-400">
+                            Project:{" "}
+                          </span>
+                          <span className="font-semibold text-neutral-900 dark:text-white">
+                            {reqItem.projectTitle ||
+                              (isMentorRequester
+                                ? "Faculty / General"
+                                : "—")}
+                          </span>
+                        </div>
+                        <div className="min-w-0 truncate">
+                          <span className="text-neutral-500 dark:text-neutral-400">
+                            Team Leader:{" "}
+                          </span>
+                          <span className="font-semibold text-neutral-900 dark:text-white">
+                            {reqItem.teamLeader?.name || "—"}
+                          </span>
+                        </div>
+                        <div className="min-w-0 truncate">
+                          <span className="text-neutral-500 dark:text-neutral-400">
+                            Mentor:{" "}
+                          </span>
+                          <span className="font-semibold text-neutral-900 dark:text-white">
+                            {displayMentor}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-1 text-xs text-neutral-600 dark:text-neutral-400">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="font-medium text-neutral-700 dark:text-neutral-300">
+                          {reqItem.category}
+                        </span>
+                        {reqItem.neededBy && (
+                          <span>
+                            · Needed by {formatLocalDate(reqItem.neededBy)}
+                          </span>
+                        )}
+                      </div>
+
+                      {isPendingVerify && (
+                        <p className="flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
+                          <Clock size={12} />
+                          <span>Pending Mentor Verification</span>
+                        </p>
+                      )}
+
+                      {isRejectedVerify && (
+                        <p className="text-rose-600 dark:text-rose-400">
+                          Verification declined by Mentor.
+                        </p>
+                      )}
+
+                      {!isPendingVerify &&
+                        !isRejectedVerify &&
+                        reqItem.verifiedByName && (
+                          <p className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+                            <ShieldCheck size={13} />
+                            <span>
+                              Verified by {reqItem.verifiedByName}
+                              {reqItem.verifiedAt
+                                ? ` · ${formatLocalDateTime(reqItem.verifiedAt)}`
+                                : ""}
+                            </span>
+                          </p>
+                        )}
+
+                      {(isGiven || reqItem.fulfilledByName) && (
+                        <p className="flex items-center gap-1.5 text-sky-800 dark:text-sky-300">
+                          <CheckCircle2 size={13} />
+                          <span>
+                            {reqItem.fulfilledByName
+                              ? `Given by ${reqItem.fulfilledByName}${reqItem.fulfilledByRole ? ` (${reqItem.fulfilledByRole})` : ""}${reqItem.fulfilledAt ? ` · ${formatLocalDateTime(reqItem.fulfilledAt)}` : ""}`
+                              : "Given"}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+
+                    {reqItem.description && (
+                      <p className="border-t border-black/8 pt-2.5 text-xs leading-relaxed text-neutral-600 dark:border-white/10 dark:text-neutral-300">
+                        {reqItem.description}
                       </p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
-                          URGENCY_STYLES[reqItem.urgency] || URGENCY_STYLES.Medium
-                        }`}
-                      >
-                        {reqItem.urgency}
-                      </span>
-                      <span
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
-                          isGiven
-                            ? STATUS_STYLES.Fulfilled
-                            : STATUS_STYLES[reqItem.status] || STATUS_STYLES.Open
-                        }`}
-                      >
-                        {isGiven ? "Given" : reqItem.status}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Project / Team Leader / Mentor Context Strip */}
-                  {(reqItem.projectTitle ||
-                    reqItem.teamLeader ||
-                    mentorNames ||
-                    isMentorRequester ||
-                    reqItem.verifiedByName) && (
-                    <div className="grid gap-1.5 rounded-xl border border-black/10 bg-neutral-50/80 px-3 py-2 text-[11px] sm:grid-cols-3 dark:border-white/10 dark:bg-[#101014]">
-                      <div className="min-w-0">
-                        <span className="font-bold text-neutral-500 dark:text-neutral-400">
-                          Project:{" "}
-                        </span>
-                        <span className="font-semibold text-neutral-900 dark:text-white">
-                          {reqItem.projectTitle || (isMentorRequester ? "Faculty / General" : "—")}
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <span className="font-bold text-neutral-500 dark:text-neutral-400">
-                          Team Leader:{" "}
-                        </span>
-                        <span className="font-semibold text-neutral-900 dark:text-white">
-                          {reqItem.teamLeader?.name || "—"}
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <span className="font-bold text-neutral-500 dark:text-neutral-400">
-                          Mentor:{" "}
-                        </span>
-                        <span className="font-semibold text-neutral-900 dark:text-white">
-                          {displayMentor}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Verification Status Strip */}
-                  {isPendingVerify ? (
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-300/70 bg-amber-50/70 px-3 py-2 text-[11px] font-semibold text-amber-800 dark:border-amber-800/50 dark:bg-amber-950/20 dark:text-amber-300">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Clock size={12} />
-                        Pending Mentor Verification
-                      </span>
-                    </div>
-                  ) : isRejectedVerify ? (
-                    <div className="rounded-xl border border-rose-300/70 bg-rose-50/70 px-3 py-2 text-[11px] font-semibold text-rose-700 dark:border-rose-800/50 dark:bg-rose-950/20 dark:text-rose-300">
-                      Verification declined by Mentor.
-                    </div>
-                  ) : reqItem.verifiedByName ? (
-                    <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1E6B4B] dark:text-[#A3E635]">
-                      <ShieldCheck size={12} />
-                      <span>
-                        Verified by {reqItem.verifiedByName}
-                        {reqItem.verifiedAt ? ` · ${formatLocalDateTime(reqItem.verifiedAt)}` : ""}
-                      </span>
-                    </p>
-                  ) : null}
-
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-neutral-600 dark:text-neutral-400">
-                    <span className="rounded-md border border-black/10 bg-neutral-50 px-2 py-0.5 font-semibold dark:border-white/10 dark:bg-[#101014]">
-                      {reqItem.category}
-                    </span>
-                    {reqItem.neededBy && (
-                      <span>Needed by: {formatLocalDate(reqItem.neededBy)}</span>
-                    )}
-                    {(isGiven || reqItem.fulfilledByName) && (
-                      <span className="inline-flex items-center gap-1 font-bold text-[#1E6B4B] dark:text-[#A3E635]">
-                        <CheckCircle2 size={12} />
-                        {reqItem.fulfilledByName
-                          ? `Given by ${reqItem.fulfilledByName}${reqItem.fulfilledByRole ? ` (${reqItem.fulfilledByRole})` : ""}${reqItem.fulfilledAt ? ` · ${formatLocalDateTime(reqItem.fulfilledAt)}` : ""}`
-                          : "Given"}
-                      </span>
                     )}
                   </div>
 
-                  {reqItem.description && (
-                    <p className="rounded-xl border border-black/8 bg-neutral-50 p-3 text-xs leading-relaxed text-neutral-700 dark:border-white/10 dark:bg-[#101014] dark:text-neutral-300">
-                      {reqItem.description}
-                    </p>
-                  )}
-                </div>
+                  {/* Footer Actions */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/8 pt-3 dark:border-white/10">
+                    {isMentor && isPendingVerify ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busyActionId === reqItem.id}
+                          onClick={() =>
+                            handleVerifyRequest(reqItem.id, "verify")
+                          }
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-[#141A17] px-3 py-1.5 text-xs font-bold text-white"
+                        >
+                          <Check size={12} />
+                          <span>Verify</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyActionId === reqItem.id}
+                          onClick={() =>
+                            handleVerifyRequest(reqItem.id, "reject")
+                          }
+                          className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-xs`}
+                        >
+                          <X size={12} />
+                          <span>Reject</span>
+                        </button>
+                      </div>
+                    ) : canMarkGiven && isVerified ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!isGiven ? (
+                          <button
+                            type="button"
+                            disabled={busyActionId === reqItem.id}
+                            onClick={() => handleMarkGiven(reqItem.id, true)}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#141A17] px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-neutral-800 disabled:opacity-50"
+                          >
+                            <CheckCircle2 size={13} />
+                            <span>
+                              {busyActionId === reqItem.id
+                                ? "Saving..."
+                                : "Mark Given"}
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyActionId === reqItem.id}
+                            onClick={() => handleMarkGiven(reqItem.id, false)}
+                            className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-xs`}
+                          >
+                            <span>Reopen</span>
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-neutral-400 dark:text-neutral-500">
+                        {isMine ? "Your request" : ""}
+                      </span>
+                    )}
 
-                {/* Actions Row */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/10 pt-3 dark:border-white/10">
-                  {isMentor && isPendingVerify ? (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busyActionId === reqItem.id}
-                        onClick={() =>
-                          handleVerifyRequest(reqItem.id, "verify")
-                        }
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-[#1E6B4B] px-3 py-1.5 text-xs font-bold text-white"
-                      >
-                        <Check size={12} />
-                        <span>Verify</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyActionId === reqItem.id}
-                        onClick={() =>
-                          handleVerifyRequest(reqItem.id, "reject")
-                        }
-                        className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-xs`}
-                      >
-                        <X size={12} />
-                        <span>Reject</span>
-                      </button>
-                    </div>
-                  ) : canMarkGiven && isVerified ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {!isGiven ? (
-                        <button
-                          type="button"
-                          disabled={busyActionId === reqItem.id}
-                          onClick={() => handleMarkGiven(reqItem.id, true)}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#1E6B4B] px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#155038] disabled:opacity-50"
-                        >
-                          <CheckCircle2 size={14} />
-                          <span>{busyActionId === reqItem.id ? "Saving..." : "Mark Given"}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busyActionId === reqItem.id}
-                          onClick={() => handleMarkGiven(reqItem.id, false)}
-                          className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-3 py-1.5 text-[11px]`}
-                        >
-                          <span>Reopen</span>
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                      {isMine ? "Your request" : isGiven ? "Given" : reqItem.status}
-                    </span>
-                  )}
-
-                  {(canEdit || canDelete) && (
-                    <div className="flex items-center gap-1.5">
-                      {canEdit && (
-                        <button
-                          type="button"
-                          disabled={busyActionId === reqItem.id}
-                          onClick={() => openEditModal(reqItem)}
-                          title="Edit requirement"
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-black/15 bg-white px-2.5 py-1.5 text-xs font-bold text-neutral-800 transition hover:border-black/35 hover:bg-neutral-50 disabled:opacity-50 dark:border-white/15 dark:bg-[#101014] dark:text-neutral-200 dark:hover:border-white/35 dark:hover:bg-[#18181D]"
-                        >
-                          <Pencil size={12} />
-                          <span>Edit</span>
-                        </button>
-                      )}
-                      {canDelete && (
-                        <button
-                          type="button"
-                          disabled={busyActionId === reqItem.id}
-                          onClick={() => handleDelete(reqItem)}
-                          title="Delete requirement"
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-600 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
-                        >
-                          <Trash2 size={12} />
-                          <span>Delete</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
+                    {(canEdit || canDelete) && (
+                      <div className="flex items-center gap-1.5">
+                        {canEdit && (
+                          <button
+                            type="button"
+                            disabled={busyActionId === reqItem.id}
+                            onClick={() => openEditModal(reqItem)}
+                            title="Edit requirement"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-black/10 bg-white px-2.5 py-1.5 text-xs font-semibold text-neutral-700 transition hover:bg-neutral-50 disabled:opacity-50 dark:border-white/12 dark:bg-[#101014] dark:text-neutral-200 dark:hover:bg-[#18181D]"
+                          >
+                            <Pencil size={12} />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            disabled={busyActionId === reqItem.id}
+                            onClick={() => handleDelete(reqItem)}
+                            title="Delete requirement"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-100/70 disabled:opacity-50 dark:border-rose-900/40 dark:bg-rose-950/25 dark:text-rose-400"
+                          >
+                            <Trash2 size={12} />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
           </div>
           {hasMore && (
             <div className="flex items-center justify-center pt-2">
@@ -1013,9 +1083,11 @@ export default function RequirementHub() {
                   setLoadingMore(true);
                   loadData({ append: true, offset: requests.length });
                 }}
-                className={`${portalSecondaryBtnClass} cursor-pointer rounded-full px-5 py-2 text-xs`}
+                className={`${portalSecondaryBtnClass} cursor-pointer rounded-xl px-5 py-2 text-xs`}
               >
-                {loadingMore ? "Loading..." : `Load more (${requests.length} of ${totalCount})`}
+                {loadingMore
+                  ? "Loading..."
+                  : `Load more (${requests.length} of ${totalCount})`}
               </button>
             </div>
           )}
@@ -1205,10 +1277,13 @@ export default function RequirementHub() {
                 )}
                 {editingRequest?.projectId &&
                   !modalProjects.some(
-                    (p) => String(p.id || p._id) === String(editingRequest.projectId),
+                    (p) =>
+                      String(p.id || p._id) ===
+                      String(editingRequest.projectId),
                   ) && (
                     <option value={String(editingRequest.projectId)}>
-                      {editingRequest.projectTitle || `Project #${editingRequest.projectId}`}
+                      {editingRequest.projectTitle ||
+                        `Project #${editingRequest.projectId}`}
                     </option>
                   )}
                 {modalProjects.map((p) => (

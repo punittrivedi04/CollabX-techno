@@ -27,18 +27,29 @@ import {
   portalInputClass,
 } from "../components/portal/PortalUI";
 
+const formatUTCDateStr = (utcDate) => {
+  const y = utcDate.getUTCFullYear();
+  const m = String(utcDate.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(utcDate.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
 const getMondayStr = (date = new Date()) => {
-  const d = new Date(date);
-  const day = d.getDay();
+  const now = new Date(date);
+  const utcMidnight = new Date(
+    Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()),
+  );
+  const day = utcMidnight.getUTCDay();
   const diff = day === 0 ? -6 : 1 - day;
-  d.setDate(d.getDate() + diff);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  utcMidnight.setUTCDate(utcMidnight.getUTCDate() + diff);
+  return formatUTCDateStr(utcMidnight);
 };
 
 const shiftWeek = (weekStr, deltaDays) => {
-  const d = new Date(`${weekStr}T00:00:00`);
-  d.setDate(d.getDate() + deltaDays);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const [y, m, d] = String(weekStr).split("-").map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return formatUTCDateStr(dt);
 };
 
 const ROLE_LABELS = {
@@ -125,6 +136,7 @@ export default function WeeklyUpdatesPage() {
         .includes(normalizedSearch),
     );
   }, [weekActivities, normalizedSearch]);
+
   const [summary, setSummary] = useState({
     weeklyReportCount: 0,
     activityCount: 0,
@@ -165,7 +177,7 @@ export default function WeeklyUpdatesPage() {
         Array.isArray(data.weekActivities) ? data.weekActivities : [],
       );
       setWeekTasks(Array.isArray(data.weekTasks) ? data.weekTasks : []);
-      if (data.weekEnd) setWeekEnd(data.weekEnd);
+      setWeekEnd(data.weekEnd || shiftWeek(weekStart, 6));
       if (data.summary) setSummary(data.summary);
 
       const writableList = listProjects.filter((p) => Boolean(p.canWrite));
@@ -173,12 +185,12 @@ export default function WeeklyUpdatesPage() {
         ...prev,
         projectId:
           prev.projectId &&
-            writableList.some((p) => String(p.id) === String(prev.projectId))
+          writableList.some((p) => String(p.id) === String(prev.projectId))
             ? prev.projectId
             : selectedProjectId !== "all" &&
-              writableList.some(
-                (p) => String(p.id) === String(selectedProjectId),
-              )
+                writableList.some(
+                  (p) => String(p.id) === String(selectedProjectId),
+                )
               ? String(selectedProjectId)
               : writableList[0]?.id
                 ? String(writableList[0].id)
@@ -209,7 +221,7 @@ export default function WeeklyUpdatesPage() {
           Array.isArray(data.weekActivities) ? data.weekActivities : [],
         );
         setWeekTasks(Array.isArray(data.weekTasks) ? data.weekTasks : []);
-        if (data.weekEnd) setWeekEnd(data.weekEnd);
+        setWeekEnd(data.weekEnd || shiftWeek(weekStart, 6));
         if (data.summary) setSummary(data.summary);
 
         const writableList = listProjects.filter((p) => Boolean(p.canWrite));
@@ -217,12 +229,12 @@ export default function WeeklyUpdatesPage() {
           ...prev,
           projectId:
             prev.projectId &&
-              writableList.some((p) => String(p.id) === String(prev.projectId))
+            writableList.some((p) => String(p.id) === String(prev.projectId))
               ? prev.projectId
               : selectedProjectId !== "all" &&
-                writableList.some(
-                  (p) => String(p.id) === String(selectedProjectId),
-                )
+                  writableList.some(
+                    (p) => String(p.id) === String(selectedProjectId),
+                  )
                 ? String(selectedProjectId)
                 : writableList[0]?.id
                   ? String(writableList[0].id)
@@ -351,106 +363,118 @@ export default function WeeklyUpdatesPage() {
     }
   };
 
+  const displayWeekEnd = useMemo(
+    () => weekEnd || shiftWeek(weekStart, 6),
+    [weekEnd, weekStart],
+  );
+
   return (
-    <div className="space-y-6 text-neutral-950 dark:text-white">
-      {/* Header & Week Switcher */}
-      <div className="flex flex-col justify-between gap-4 rounded-[28px] border border-[#D4DFD7] bg-[#FAFBF9] p-6 shadow-2xs lg:flex-row lg:items-center dark:border-white/12 dark:bg-[#08080A]">
+    <div className="space-y-5 text-neutral-900 dark:text-white">
+      {/* Header & Controls Toolbar */}
+      <div className="space-y-4 rounded-2xl border border-black/10 bg-white px-6 py-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
         <div className="flex items-start gap-3.5">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[#D4DFD7] bg-[#EFF4F0] text-[#1E6B4B] dark:border-white/15 dark:bg-[#101014] dark:text-[#A3E635]">
-            <ClipboardList size={22} />
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-black/10 bg-neutral-50 text-neutral-800 dark:border-white/12 dark:bg-[#101014] dark:text-[#A3E635]">
+            <ClipboardList size={20} />
           </div>
-          <div>
-            <h1 className="text-xl font-extrabold tracking-tight text-neutral-950 dark:text-white">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-lg font-extrabold tracking-tight text-neutral-950 dark:text-white">
               Weekly Updates &amp; Progress Digest
             </h1>
-            <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">
-              See everything updated across the entire week — team &amp; mentor progress reports plus completed tasks and workspace logs.
+            <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+              See everything updated across the entire week — team &amp; mentor
+              progress reports plus completed tasks and workspace logs.
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search
-              size={13}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search project, leader, mentor..."
-              className="w-52 rounded-xl border border-black/15 bg-white py-2 pl-8 pr-3 text-xs font-medium text-neutral-900 outline-none focus:border-black/35 dark:border-white/15 dark:bg-[#101014] dark:text-white dark:focus:border-white/35"
-            />
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-black/8 pt-3.5 dark:border-white/10">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search
+                size={13}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search project, leader, mentor..."
+                className="w-56 rounded-xl border border-black/10 bg-white py-1.5 pl-8 pr-3 text-xs font-medium text-neutral-900 outline-none focus:border-black/25 dark:border-white/12 dark:bg-[#101014] dark:text-white dark:focus:border-white/25"
+              />
+            </div>
+
+            <select
+              value={selectedProjectId}
+              onChange={(e) => {
+                const val = e.target.value;
+                setSelectedProjectId(val);
+                if (val !== "all") {
+                  setForm((prev) => ({ ...prev, projectId: val }));
+                }
+              }}
+              className="rounded-xl border border-black/10 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-800 outline-none dark:border-white/12 dark:bg-[#101014] dark:text-white"
+            >
+              <option value="all">All Projects ({projects.length})</option>
+              {projects.map((p) => (
+                <option key={p.id} value={String(p.id)}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <select
-            value={selectedProjectId}
-            onChange={(e) => {
-              const val = e.target.value;
-              setSelectedProjectId(val);
-              if (val !== "all") {
-                setForm((prev) => ({ ...prev, projectId: val }));
-              }
-            }}
-            className="rounded-xl border border-black/15 bg-white px-3 py-2 text-xs font-bold text-neutral-900 outline-none dark:border-white/15 dark:bg-[#101014] dark:text-white"
-          >
-            <option value="all">All Projects ({projects.length})</option>
-            {projects.map((p) => (
-              <option key={p.id} value={String(p.id)}>
-                {p.title}
-              </option>
-            ))}
-          </select>
-
-          <div className="inline-flex items-center gap-1 rounded-xl border border-black/15 bg-white p-1 dark:border-white/15 dark:bg-[#101014]">
-            <button
-              type="button"
-              onClick={() => {
-                setAllWeeks(false);
-                setWeekStart((w) => shiftWeek(w, -7));
-              }}
-              aria-label="Previous week"
-              className="cursor-pointer rounded-lg p-1.5 text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-white/10"
-            >
-              <ChevronLeft size={14} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAllWeeks(false);
-                setWeekStart(getMondayStr());
-              }}
-              className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold ${!allWeeks
-                  ? "bg-[#141A17] text-[#BEF264] dark:bg-[#A3E635] dark:text-[#090D0B]"
-                  : "text-neutral-700 dark:text-neutral-300"
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1 rounded-xl border border-black/10 bg-white p-1 dark:border-white/12 dark:bg-[#101014]">
+              <button
+                type="button"
+                onClick={() => {
+                  setAllWeeks(false);
+                  setWeekStart((w) => shiftWeek(w, -7));
+                }}
+                aria-label="Previous week"
+                className="cursor-pointer rounded-lg p-1 text-neutral-600 transition hover:bg-neutral-100 hover:text-neutral-950 dark:text-neutral-300 dark:hover:bg-white/10"
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAllWeeks(false);
+                  setWeekStart(getMondayStr());
+                }}
+                className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs transition ${
+                  !allWeeks
+                    ? "border border-[#2E8B63]/30 bg-[#E3F3EB] font-bold text-[#1E6B4B] dark:border-[#A3E635]/35 dark:bg-[#13291E] dark:text-[#A3E635]"
+                    : "font-medium text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-white/10"
                 }`}
-            >
-              {formatLocalDate(weekStart)} – {formatLocalDate(weekEnd)}
-            </button>
+              >
+                {formatLocalDate(weekStart)} – {formatLocalDate(displayWeekEnd)}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAllWeeks(false);
+                  setWeekStart((w) => shiftWeek(w, 7));
+                }}
+                aria-label="Next week"
+                className="cursor-pointer rounded-lg p-1 text-neutral-600 transition hover:bg-neutral-100 hover:text-neutral-950 dark:text-neutral-300 dark:hover:bg-white/10"
+              >
+                <ChevronRight size={14} />
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => {
-                setAllWeeks(false);
-                setWeekStart((w) => shiftWeek(w, 7));
-              }}
-              aria-label="Next week"
-              className="cursor-pointer rounded-lg p-1.5 text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-white/10"
+              onClick={() => setAllWeeks((prev) => !prev)}
+              className={`cursor-pointer rounded-xl border px-3 py-1.5 text-xs transition ${
+                allWeeks
+                  ? "border-[#2E8B63]/30 bg-[#E3F3EB] font-bold text-[#1E6B4B] dark:border-[#A3E635]/35 dark:bg-[#13291E] dark:text-[#A3E635]"
+                  : "border-black/10 bg-white font-semibold text-neutral-600 hover:bg-neutral-50 dark:border-white/12 dark:bg-[#101014] dark:text-neutral-300"
+              }`}
             >
-              <ChevronRight size={14} />
+              {allWeeks ? "Showing All Weeks" : "All Weeks Reports"}
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setAllWeeks((prev) => !prev)}
-            className={`cursor-pointer rounded-xl border px-3 py-2 text-xs font-bold transition ${allWeeks
-                ? "border-[#141A17] bg-[#141A17] text-[#BEF264] dark:border-[#A3E635] dark:bg-[#A3E635] dark:text-[#090D0B]"
-                : "border-black/15 bg-white text-neutral-700 dark:border-white/15 dark:bg-[#101014] dark:text-neutral-300"
-              }`}
-          >
-            {allWeeks ? "Showing All Weeks" : "All Weeks Reports"}
-          </button>
         </div>
       </div>
 
@@ -458,36 +482,36 @@ export default function WeeklyUpdatesPage() {
       <SuccessAlert message={success} onDismiss={() => setSuccess("")} />
 
       {/* Weekly Metrics Summary */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-2xl border border-black/12 bg-white p-4 dark:border-white/12 dark:bg-[#08080A]">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <div className="rounded-2xl border border-black/10 bg-white px-5 py-4 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
           <p className="text-[11px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
             Weekly Reports
           </p>
-          <p className="mt-1 text-2xl font-black text-neutral-950 dark:text-white">
+          <p className="mt-1.5 text-2xl font-extrabold text-neutral-950 dark:text-white">
             {summary.weeklyReportCount ?? updates.length}
           </p>
         </div>
-        <div className="rounded-2xl border border-black/12 bg-white p-4 dark:border-white/12 dark:bg-[#08080A]">
+        <div className="rounded-2xl border border-black/10 bg-white px-5 py-4 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
           <p className="text-[11px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
             Tasks Completed
           </p>
-          <p className="mt-1 text-2xl font-black text-[#1E6B4B] dark:text-[#A3E635]">
+          <p className="mt-1.5 text-2xl font-extrabold text-[#1E6B4B] dark:text-[#A3E635]">
             {summary.tasksCompletedCount ?? 0}
           </p>
         </div>
-        <div className="rounded-2xl border border-black/12 bg-white p-4 dark:border-white/12 dark:bg-[#08080A]">
+        <div className="rounded-2xl border border-black/10 bg-white px-5 py-4 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
           <p className="text-[11px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
             Tasks Updated
           </p>
-          <p className="mt-1 text-2xl font-black text-neutral-950 dark:text-white">
+          <p className="mt-1.5 text-2xl font-extrabold text-neutral-950 dark:text-white">
             {summary.tasksTouchedCount ?? weekTasks.length}
           </p>
         </div>
-        <div className="rounded-2xl border border-black/12 bg-white p-4 dark:border-white/12 dark:bg-[#08080A]">
+        <div className="rounded-2xl border border-black/10 bg-white px-5 py-4 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
           <p className="text-[11px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
             Week Activity Logs
           </p>
-          <p className="mt-1 text-2xl font-black text-neutral-950 dark:text-white">
+          <p className="mt-1.5 text-2xl font-extrabold text-neutral-950 dark:text-white">
             {summary.activityCount ?? weekActivities.length}
           </p>
         </div>
@@ -495,12 +519,12 @@ export default function WeeklyUpdatesPage() {
 
       {/* Weekly Update Composer */}
       {canWrite && (
-        <div className="rounded-2xl border border-black/12 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
+        <div className="rounded-2xl border border-black/10 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setComposerOpen((p) => !p)}
-              className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-extrabold text-[#1E6B4B] hover:underline dark:text-[#A3E635]"
+              className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-bold text-neutral-950 hover:opacity-80 dark:text-white"
             >
               {composerOpen ? (
                 <ChevronDown size={15} />
@@ -528,7 +552,7 @@ export default function WeeklyUpdatesPage() {
                     completionPct: "",
                   }));
                 }}
-                className="cursor-pointer rounded-lg border border-black/15 px-2.5 py-1 text-xs font-bold text-neutral-700 dark:border-white/15 dark:text-neutral-300"
+                className="cursor-pointer rounded-xl border border-black/10 px-3 py-1 text-xs font-semibold text-neutral-700 dark:border-white/12 dark:text-neutral-300"
               >
                 Cancel edit
               </button>
@@ -539,7 +563,7 @@ export default function WeeklyUpdatesPage() {
             <form onSubmit={handleSubmit} className="mt-4 space-y-4">
               {!editingEntry && (
                 <div className="max-w-sm">
-                  <label className="mb-1 block text-xs font-bold text-neutral-700 dark:text-neutral-300">
+                  <label className="mb-1 block text-xs font-semibold text-neutral-700 dark:text-neutral-300">
                     Project *
                   </label>
                   <select
@@ -562,7 +586,7 @@ export default function WeeklyUpdatesPage() {
 
               <div className="grid gap-4 md:grid-cols-2">
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold text-neutral-700 dark:text-neutral-300">
+                  <label className="mb-1.5 block text-xs font-semibold text-neutral-700 dark:text-neutral-300">
                     What was done this week? (be specific)
                   </label>
                   <textarea
@@ -581,7 +605,7 @@ export default function WeeklyUpdatesPage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold text-neutral-700 dark:text-neutral-300">
+                  <label className="mb-1.5 block text-xs font-semibold text-neutral-700 dark:text-neutral-300">
                     Planned for next week
                   </label>
                   <textarea
@@ -602,7 +626,7 @@ export default function WeeklyUpdatesPage() {
 
               <div className="grid gap-4 md:grid-cols-2 md:items-start">
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold text-neutral-700 dark:text-neutral-300">
+                  <label className="mb-1.5 block text-xs font-semibold text-neutral-700 dark:text-neutral-300">
                     Blockers (anything slowing you down)
                   </label>
                   <textarea
@@ -619,7 +643,7 @@ export default function WeeklyUpdatesPage() {
 
                 <div className="space-y-3">
                   <div>
-                    <label className="mb-1.5 block text-xs font-bold text-neutral-700 dark:text-neutral-300">
+                    <label className="mb-1.5 block text-xs font-semibold text-neutral-700 dark:text-neutral-300">
                       Overall completion (%)
                     </label>
                     <input
@@ -640,7 +664,7 @@ export default function WeeklyUpdatesPage() {
                   <button
                     type="submit"
                     disabled={submitting || !form.doneThisWeek.trim()}
-                    className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#141A17] px-5 py-2.5 text-sm font-bold text-[#BEF264] transition hover:bg-[#1E6B4B] hover:text-white disabled:opacity-50 dark:bg-[#A3E635] dark:text-[#090D0B]"
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#141A17] px-4 py-2 text-xs font-bold text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:border dark:border-white/15 dark:bg-[#18181D]"
                   >
                     {submitting && (
                       <LoaderCircle size={14} className="animate-spin" />
@@ -657,25 +681,25 @@ export default function WeeklyUpdatesPage() {
       )}
 
       {loading ? (
-        <div className="flex items-center gap-2 py-8 text-sm font-semibold text-neutral-500">
-          <LoaderCircle size={18} className="animate-spin" />
+        <div className="flex items-center gap-2 rounded-2xl border border-black/10 bg-white px-6 py-8 text-xs font-semibold text-neutral-500 dark:border-white/12 dark:bg-[#08080A] dark:text-neutral-400">
+          <LoaderCircle size={16} className="animate-spin" />
           <span>Loading weekly updates &amp; digest...</span>
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {/* Posted Weekly Reports */}
-          <div className="rounded-2xl border border-black/12 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
-            <h2 className="mb-3 text-base font-extrabold text-neutral-950 dark:text-white">
+          <div className="rounded-2xl border border-black/10 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
+            <h2 className="text-sm font-extrabold text-neutral-950 dark:text-white">
               Weekly Progress Reports ({filteredUpdates.length})
             </h2>
             {filteredUpdates.length === 0 ? (
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              <p className="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400">
                 {normalizedSearch
                   ? "No weekly update reports match your search filter."
                   : "No weekly update reports posted for this period yet."}
               </p>
             ) : (
-              <div className="space-y-3">
+              <div className="mt-4 space-y-3">
                 {filteredUpdates.map((entry) => {
                   const rawRole = String(
                     entry.author?.role || "student",
@@ -690,32 +714,31 @@ export default function WeeklyUpdatesPage() {
                   return (
                     <div
                       key={entry.id}
-                      className="rounded-xl border border-black/10 bg-neutral-50 p-4 dark:border-white/10 dark:bg-[#101014]"
+                      className="rounded-xl border border-black/10 bg-neutral-50/70 p-4 dark:border-white/10 dark:bg-[#101014]"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-black/10 bg-white text-[11px] font-extrabold dark:border-white/15 dark:bg-[#08080A]">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-black/10 bg-white text-[11px] font-bold dark:border-white/12 dark:bg-[#08080A]">
                             {getInitials(entry.author?.name || "M")}
                           </div>
                           <div>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-xs font-extrabold">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold text-neutral-950 dark:text-white">
                                 {entry.author?.name || "Member"}
                               </span>
-                              <span className="rounded-md border border-black/10 bg-white px-2 py-0.5 text-[10px] font-bold dark:border-white/15 dark:bg-[#08080A]">
-                                {roleLabel}
-                              </span>
-                              <span className="text-[11px] font-bold text-[#1E6B4B] dark:text-[#A3E635]">
-                                {entry.projectTitle}
+                              <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                                · {roleLabel} · {entry.projectTitle}
                               </span>
                               {entry.weekStart && (
-                                <span className="rounded-md border border-black/10 bg-white px-2 py-0.5 text-[10px] font-semibold text-neutral-600 dark:border-white/15 dark:bg-[#08080A] dark:text-neutral-300">
-                                  Week of {formatLocalDate(entry.weekStart)}
+                                <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                                  · Week of {formatLocalDate(entry.weekStart)}
                                 </span>
                               )}
                             </div>
                             <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
-                              <span>{formatRelativeTimeLocal(entry.createdAt)}</span>
+                              <span>
+                                {formatRelativeTimeLocal(entry.createdAt)}
+                              </span>
                               {entry.teamLeader?.name && (
                                 <span>
                                   Leader:{" "}
@@ -737,7 +760,7 @@ export default function WeeklyUpdatesPage() {
                         <div className="flex items-center gap-2">
                           {entry.completionPct !== null &&
                             entry.completionPct !== undefined && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-[#2E8B63]/30 bg-[#E3F3EB] px-2.5 py-0.5 text-[11px] font-extrabold text-[#1E6B4B] dark:border-[#22C55E]/40 dark:bg-[#13291E] dark:text-[#6EE7B7]">
+                              <span className="inline-flex items-center gap-1 rounded-md border border-black/10 bg-white px-2 py-0.5 text-[11px] font-bold text-[#1E6B4B] dark:border-white/12 dark:bg-[#08080A] dark:text-[#A3E635]">
                                 <TrendingUp size={11} />
                                 {entry.completionPct}%
                               </span>
@@ -748,7 +771,7 @@ export default function WeeklyUpdatesPage() {
                                 <button
                                   type="button"
                                   onClick={() => handleEdit(entry)}
-                                  className="cursor-pointer rounded-lg border border-black/12 bg-white p-1.5 text-neutral-600 dark:border-white/15 dark:bg-[#08080A] dark:text-neutral-300"
+                                  className="cursor-pointer rounded-lg border border-black/10 bg-white p-1.5 text-neutral-600 hover:bg-neutral-100 dark:border-white/12 dark:bg-[#08080A] dark:text-neutral-300"
                                 >
                                   <Edit2 size={12} />
                                 </button>
@@ -756,7 +779,7 @@ export default function WeeklyUpdatesPage() {
                                   type="button"
                                   disabled={deletingId === entry.id}
                                   onClick={() => handleDelete(entry)}
-                                  className="cursor-pointer rounded-lg border border-red-200 bg-red-50 p-1.5 text-red-600 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+                                  className="cursor-pointer rounded-lg border border-rose-200 bg-rose-50/70 p-1.5 text-rose-600 hover:bg-rose-100/70 dark:border-rose-900/40 dark:bg-rose-950/25 dark:text-rose-400"
                                 >
                                   <Trash2 size={12} />
                                 </button>
@@ -766,11 +789,11 @@ export default function WeeklyUpdatesPage() {
                       </div>
 
                       <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                        <div className="rounded-lg border border-black/8 bg-white p-3 dark:border-white/8 dark:bg-[#08080A]">
+                        <div className="rounded-xl border border-black/8 bg-white p-3 dark:border-white/8 dark:bg-[#08080A]">
                           <p className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-neutral-500">
                             <CheckCircle2
                               size={11}
-                              className="text-[#1E6B4B] dark:text-[#4ADE80]"
+                              className="text-[#1E6B4B] dark:text-[#A3E635]"
                             />
                             Done this week
                           </p>
@@ -779,7 +802,7 @@ export default function WeeklyUpdatesPage() {
                           </p>
                         </div>
                         {entry.plannedNextWeek && (
-                          <div className="rounded-lg border border-black/8 bg-white p-3 dark:border-white/8 dark:bg-[#08080A]">
+                          <div className="rounded-xl border border-black/8 bg-white p-3 dark:border-white/8 dark:bg-[#08080A]">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
                               Planned next week
                             </p>
@@ -791,7 +814,7 @@ export default function WeeklyUpdatesPage() {
                       </div>
 
                       {entry.blockers && (
-                        <div className="mt-2 rounded-lg border border-amber-300/60 bg-amber-50/70 p-2.5 text-xs dark:border-amber-800/40 dark:bg-amber-950/20">
+                        <div className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-xs dark:border-amber-900/40 dark:bg-amber-950/20">
                           <span className="inline-flex items-center gap-1 font-bold text-amber-800 dark:text-amber-300">
                             <AlertTriangle size={11} /> Blockers:{" "}
                           </span>
@@ -807,23 +830,23 @@ export default function WeeklyUpdatesPage() {
             )}
           </div>
 
-          {/* Whole-Week Digest: Everything Updated During Selected Week */}
-          <div className="grid gap-6 lg:grid-cols-2">
-            <div className="rounded-2xl border border-black/12 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
-              <h2 className="mb-3 text-base font-extrabold text-neutral-950 dark:text-white">
+          {/* Whole-Week Digest */}
+          <div className="grid gap-5 lg:grid-cols-2">
+            <div className="rounded-2xl border border-black/10 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
+              <h2 className="text-sm font-extrabold text-neutral-950 dark:text-white">
                 Tasks Updated This Week ({filteredWeekTasks.length})
               </h2>
               {filteredWeekTasks.length === 0 ? (
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                <p className="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400">
                   No tasks created or updated in this week window.
                 </p>
               ) : (
-                <div className="max-h-[420px] divide-y divide-black/10 overflow-y-auto pr-1 dark:divide-white/10">
+                <div className="mt-3 max-h-[420px] divide-y divide-black/10 overflow-y-auto pr-1 dark:divide-white/10">
                   {filteredWeekTasks.map((t) => (
                     <div key={t.id} className="py-2.5 first:pt-0 last:pb-0">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-xs font-bold">{t.title}</p>
-                        <span className="rounded-md border border-black/10 bg-neutral-50 px-2 py-0.5 text-[10px] font-bold dark:border-white/15 dark:bg-[#101014]">
+                        <span className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
                           {t.status}
                         </span>
                       </div>
@@ -837,17 +860,19 @@ export default function WeeklyUpdatesPage() {
               )}
             </div>
 
-            <div className="rounded-2xl border border-black/12 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
-              <h2 className="mb-3 flex items-center gap-2 text-base font-extrabold text-neutral-950 dark:text-white">
-                <Activity size={16} />
-                <span>All Project Logs This Week ({filteredWeekActivities.length})</span>
+            <div className="rounded-2xl border border-black/10 bg-white p-5 shadow-2xs dark:border-white/12 dark:bg-[#08080A]">
+              <h2 className="flex items-center gap-2 text-sm font-extrabold text-neutral-950 dark:text-white">
+                <Activity size={15} />
+                <span>
+                  All Project Logs This Week ({filteredWeekActivities.length})
+                </span>
               </h2>
               {filteredWeekActivities.length === 0 ? (
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                <p className="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400">
                   No workspace activity logged during this week.
                 </p>
               ) : (
-                <div className="max-h-[420px] divide-y divide-black/10 overflow-y-auto pr-1 dark:divide-white/10">
+                <div className="mt-3 max-h-[420px] divide-y divide-black/10 overflow-y-auto pr-1 dark:divide-white/10">
                   {filteredWeekActivities.map((act) => (
                     <div
                       key={act.id}
